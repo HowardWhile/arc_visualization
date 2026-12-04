@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+import sys
+from rqt_gui.main import Main
+
+sys.exit(Main().main(standalone='arc_rqt_plugins/arc_image_view'))

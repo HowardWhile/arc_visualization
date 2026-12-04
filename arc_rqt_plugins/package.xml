@@ -3,13 +3,24 @@
 <package format="3">
   <name>arc_rqt_plugins</name>
   <version>0.0.0</version>
-  <description>description</description>
+  <description>Rqt plugins for ARC visualization.</description>
   <maintainer email="b77495634@gmail.com">kaikai</maintainer>
   <license>MIT</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>cv_bridge</depend>
+  <depend>compressed_depth_image_transport</depend>
+  <depend>sensor_msgs</depend>
+  <depend>qtbase5-dev</depend>
+  <depend>libopencv-dev</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp</depend>
+  <depend>rqt_gui_cpp</depend>
+  <exec_depend>rqt_gui</exec_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>
+    <rqt_gui plugin="${prefix}/plugin.xml"/>
   </export>
 </package>
