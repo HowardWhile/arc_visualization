@@ -1,0 +1,11 @@
+<library path="arc_image_view_plugin">
+  <class name="arc_rqt_plugins/arc_image_view" type="arc_rqt_plugins::ImageView" base_class_type="rqt_gui_cpp::Plugin">
+    <description>View ROS image topics, including colorized depth.</description>
+    <qtgui>
+      <group><label>Visualization</label><icon type="theme">folder</icon></group>
+      <label>arc_image_view</label>
+      <icon type="theme">image-x-generic</icon>
+      <statustip>View an image topic.</statustip>
+    </qtgui>
+  </class>
+</library>
