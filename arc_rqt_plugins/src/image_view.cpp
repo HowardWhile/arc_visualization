@@ -3,22 +3,27 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QFrame>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPalette>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -47,6 +52,8 @@ public:
   {
     setScene(&scene_);
     item_ = scene_.addPixmap(QPixmap());
+    setFrameShape(QFrame::NoFrame);
+    setBackgroundBrush(QColor(30, 32, 36));
     setMouseTracking(true);
     setDragMode(QGraphicsView::ScrollHandDrag);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
@@ -146,17 +153,85 @@ static QImage legendImage(const ImageResult & result, int height, int width = 12
 class LegendWidget : public QWidget
 {
 public:
-  explicit LegendWidget(QWidget * parent = nullptr) : QWidget(parent) {setFixedWidth(125);}
+  explicit LegendWidget(QWidget * parent = nullptr) : QWidget(parent) {setFixedWidth(116);}
   void setResult(const ImageResult & result) {result_ = result; update();}
 protected:
   void paintEvent(QPaintEvent *) override
   {
     QPainter painter(this);
-    painter.drawImage(rect(), legendImage(result_, height()));
+    const QColor bg = palette().color(QPalette::Window);
+    const QColor fg = palette().color(QPalette::WindowText);
+    const QColor border = palette().color(QPalette::Mid);
+    painter.fillRect(rect(), bg);
+    painter.setPen(border);
+    painter.drawLine(0, 0, 0, height());
+    painter.setPen(fg);
+    if (!result_.valid) {
+      painter.drawText(rect().adjusted(6, 6, -6, -6), Qt::AlignCenter | Qt::TextWordWrap,
+        QStringLiteral("No valid\ndepth values"));
+      return;
+    }
+    const int pad = 16;
+    const int top = pad;
+    const int bottom = std::max(height() - pad, top + 20);
+    const int bar_left = 12;
+    const int bar_width = 16;
+    const int bar_right = bar_left + bar_width;
+    for (int y = top; y <= bottom; ++y) {
+      const double t = static_cast<double>(y - top) / static_cast<double>(bottom - top);
+      const int blue = result_.minimum == result_.maximum ? 128 : static_cast<int>(std::lround(t * 255));
+      painter.setPen(QColor(255 - blue, 0, blue));
+      painter.drawLine(bar_left, y, bar_right, y);
+    }
+    painter.setPen(border);
+    painter.drawRect(bar_left, top, bar_width, bottom - top);
+    painter.setPen(fg);
+    const int text_left = bar_right + 8;
+    const int text_width = width() - text_left - 4;
+    if (result_.minimum == result_.maximum) {
+      painter.drawLine(bar_right + 1, (top + bottom) / 2, bar_right + 5, (top + bottom) / 2);
+      painter.drawText(QRect(text_left, (top + bottom) / 2 - 12, text_width, 24),
+        Qt::AlignVCenter | Qt::AlignLeft, QString::number(result_.minimum, 'g', 5) + " m");
+    } else {
+      painter.drawLine(bar_right + 1, top, bar_right + 5, top);
+      painter.drawText(QRect(text_left, top - 10, text_width, 20),
+        Qt::AlignVCenter | Qt::AlignLeft, QString::number(result_.minimum, 'g', 5) + " m");
+      painter.drawLine(bar_right + 1, bottom, bar_right + 5, bottom);
+      painter.drawText(QRect(text_left, bottom - 10, text_width, 20),
+        Qt::AlignVCenter | Qt::AlignLeft, QString::number(result_.maximum, 'g', 5) + " m");
+    }
   }
 private:
   ImageResult result_;
 };
+
+static void updatePauseButton(QPushButton * button, bool paused)
+{
+  button->setIcon(paused ?
+    QIcon::fromTheme("media-playback-start", button->style()->standardIcon(QStyle::SP_MediaPlay)) :
+    QIcon::fromTheme("media-playback-pause", button->style()->standardIcon(QStyle::SP_MediaPause)));
+  button->setToolTip(paused ? "Resume frame updates" : "Pause frame updates");
+}
+
+static void setStatusText(QLabel * label, const QString & text)
+{
+  if (label->text() == text) {return;}
+  if (label->hasSelectedText() ||
+    (QApplication::mouseButtons() != Qt::NoButton && label->underMouse()))
+  {
+    return;
+  }
+  label->setText(text);
+}
+
+static QString formatBandwidth(double bytes_per_sec)
+{
+  constexpr double kMB = 1024.0 * 1024.0;
+  if (bytes_per_sec >= kMB) {
+    return QString("%1 MB/s").arg(bytes_per_sec / kMB, 0, 'f', 1);
+  }
+  return QString("%1 KB/s").arg(bytes_per_sec / 1024.0, 0, 'f', 1);
+}
 
 ImageView::ImageView() {setObjectName("arc_image_view");}
 
@@ -165,61 +240,125 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   widget_ = new QWidget();
   widget_->setObjectName("arc_image_view");
   widget_->setWindowTitle("arc_image_view");
+  widget_->setStyleSheet(
+    "#toolbar { border-bottom: 1px solid palette(mid); }"
+    "#settings_panel { background-color: palette(alternate-base); border-bottom: 1px solid palette(mid); }"
+    "#settings_panel QDoubleSpinBox[readOnly=\"true\"] { color: palette(disabled, text); }"
+    "#status_bar { background-color: palette(alternate-base); border-top: 1px solid palette(mid); }"
+    "#toolbar QPushButton { padding: 3px 8px; }"
+    "#toolbar QPushButton[iconOnly=\"true\"] { padding: 3px 6px; }");
+
+  auto makeSeparator = [](QWidget * parent) {
+    auto * sep = new QFrame(parent);
+    sep->setFrameShape(QFrame::VLine);
+    sep->setFrameShadow(QFrame::Sunken);
+    sep->setFixedHeight(18);
+    return sep;
+  };
+
   auto * layout = new QVBoxLayout(widget_);
-  auto * controls = new QHBoxLayout();
-  topic_ = new QComboBox(widget_);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+
+  // Primary compact toolbar
+  auto * toolbar = new QFrame(widget_);
+  toolbar->setObjectName("toolbar");
+  auto * controls = new QHBoxLayout(toolbar);
+  controls->setContentsMargins(8, 6, 8, 6);
+  controls->setSpacing(6);
+  topic_ = new QComboBox(toolbar);
   topic_->setObjectName("topic");
   topic_->setEditable(true);
   topic_->setInsertPolicy(QComboBox::NoInsert);
   topic_->setMinimumContentsLength(20);
-  auto * refresh = new QPushButton("Refresh", widget_);
+  if (topic_->lineEdit()) {topic_->lineEdit()->setPlaceholderText("Select or enter image topic...");}
+  auto * refresh = new QPushButton(toolbar);
   refresh->setObjectName("refresh");
-  qos_ = new QComboBox(widget_);
-  qos_->setObjectName("qos");
-  qos_->addItems({"Best Effort", "Reliable"});
-  pause_ = new QPushButton("Pause", widget_);
+  refresh->setProperty("iconOnly", true);
+  refresh->setIcon(widget_->style()->standardIcon(QStyle::SP_BrowserReload));
+  refresh->setToolTip("Refresh available image topics");
+  pause_ = new QPushButton(toolbar);
   pause_->setObjectName("pause");
+  pause_->setProperty("iconOnly", true);
   pause_->setCheckable(true);
-  auto * fit = new QPushButton("Fit", widget_);
+  updatePauseButton(pause_, false);
+  auto * fit = new QPushButton(toolbar);
   fit->setObjectName("fit");
-  auto * save = new QPushButton("Save", widget_);
+  fit->setProperty("iconOnly", true);
+  fit->setIcon(QIcon::fromTheme("zoom-fit-best", widget_->style()->standardIcon(QStyle::SP_TitleBarMaxButton)));
+  fit->setToolTip("Fit full image to view");
+  auto * save = new QPushButton(toolbar);
   save->setObjectName("save");
-  controls->addWidget(new QLabel("Topic", widget_));
+  save->setProperty("iconOnly", true);
+  save->setIcon(QIcon::fromTheme("document-save", widget_->style()->standardIcon(QStyle::SP_DialogSaveButton)));
+  save->setToolTip("Save full-resolution image");
+  settings_toggle_ = new QPushButton("Settings ▾", toolbar);
+  settings_toggle_->setObjectName("settings_toggle");
+  settings_toggle_->setCheckable(true);
+  settings_toggle_->setChecked(false);
+  settings_toggle_->setToolTip("Show or hide QoS and depth display settings");
+  controls->addWidget(new QLabel("Topic", toolbar));
   controls->addWidget(topic_, 1);
   controls->addWidget(refresh);
-  controls->addWidget(qos_);
+  controls->addWidget(makeSeparator(toolbar));
   controls->addWidget(pause_);
   controls->addWidget(fit);
   controls->addWidget(save);
-  layout->addLayout(controls);
-  auto * ranges = new QHBoxLayout();
-  mode_ = new QComboBox(widget_);
+  controls->addWidget(makeSeparator(toolbar));
+  controls->addWidget(settings_toggle_);
+  layout->addWidget(toolbar);
+
+  // Collapsible settings bar (QoS, Interpretation, Depth range)
+  settings_panel_ = new QFrame(widget_);
+  settings_panel_->setObjectName("settings_panel");
+  auto * ranges = new QHBoxLayout(settings_panel_);
+  ranges->setContentsMargins(8, 5, 8, 5);
+  ranges->setSpacing(8);
+  qos_ = new QComboBox(settings_panel_);
+  qos_->setObjectName("qos");
+  qos_->addItems({"Best Effort", "Reliable"});
+  mode_ = new QComboBox(settings_panel_);
   mode_->setObjectName("mode");
   mode_->addItems({"Auto", "Image", "Depth"});
-  automatic_ = new QCheckBox("Auto range", widget_);
+  automatic_ = new QCheckBox("Auto range", settings_panel_);
   automatic_->setObjectName("auto_range");
   automatic_->setChecked(true);
-  minimum_ = new QDoubleSpinBox(widget_);
-  maximum_ = new QDoubleSpinBox(widget_);
+  minimum_ = new QDoubleSpinBox(settings_panel_);
+  maximum_ = new QDoubleSpinBox(settings_panel_);
   minimum_->setObjectName("minimum");
   maximum_->setObjectName("maximum");
   for (auto * spin : {minimum_, maximum_}) {
     spin->setRange(-1000000, 1000000);
     spin->setDecimals(3);
     spin->setSuffix(" m");
-    spin->setEnabled(false);
+    spin->setMaximumWidth(105);
+    spin->setReadOnly(true);
   }
   maximum_->setValue(10);
-  ranges->addWidget(new QLabel("Interpretation", widget_));
+  auto makeSettingLabel = [](const QString & text, QWidget * parent) {
+    auto * label = new QLabel(text, parent);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    label->setCursor(Qt::IBeamCursor);
+    return label;
+  };
+  ranges->addWidget(makeSettingLabel("QoS", settings_panel_));
+  ranges->addWidget(qos_);
+  ranges->addWidget(makeSeparator(settings_panel_));
+  ranges->addWidget(makeSettingLabel("Interpretation", settings_panel_));
   ranges->addWidget(mode_);
   ranges->addWidget(automatic_);
-  ranges->addWidget(new QLabel("Near", widget_));
+  ranges->addWidget(makeSettingLabel("Near", settings_panel_));
   ranges->addWidget(minimum_);
-  ranges->addWidget(new QLabel("Far", widget_));
+  ranges->addWidget(makeSettingLabel("Far", settings_panel_));
   ranges->addWidget(maximum_);
   ranges->addStretch();
-  layout->addLayout(ranges);
+  settings_panel_->setVisible(false);
+  layout->addWidget(settings_panel_);
+
+  // Main canvas and depth legend
   auto * image_layout = new QHBoxLayout();
+  image_layout->setContentsMargins(0, 0, 0, 0);
+  image_layout->setSpacing(0);
   canvas_ = new ImageCanvas(widget_);
   canvas_->setObjectName("canvas");
   legend_ = new LegendWidget(widget_);
@@ -228,18 +367,40 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   image_layout->addWidget(canvas_, 1);
   image_layout->addWidget(legend_);
   layout->addLayout(image_layout, 1);
-  pixel_ = new QLabel(widget_);
-  pixel_->setObjectName("pixel");
-  status_ = new QLabel("Select an image topic", widget_);
+
+  // Unified bottom status bar (status on left, pixel readout on right)
+  auto * status_bar = new QFrame(widget_);
+  status_bar->setObjectName("status_bar");
+  status_bar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  auto * status_layout = new QHBoxLayout(status_bar);
+  status_layout->setContentsMargins(8, 2, 8, 2);
+  status_layout->setSpacing(12);
+  status_ = new QLabel("Select an image topic", status_bar);
   status_->setObjectName("status");
-  for (auto * label : {pixel_, status_}) {
-    label->setFixedHeight(label->fontMetrics().height());
-    label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-  }
-  layout->addWidget(pixel_);
-  layout->addWidget(status_);
+  status_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+  status_->setCursor(Qt::IBeamCursor);
+  status_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  pixel_ = new QLabel(status_bar);
+  pixel_->setObjectName("pixel");
+  pixel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  pixel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  const int row_height = std::max({
+    status_->sizeHint().height(),
+    status_->fontMetrics().height() + 6,
+    pixel_->fontMetrics().height() + 6});
+  status_->setFixedHeight(row_height);
+  pixel_->setFixedHeight(row_height);
+  status_layout->addWidget(status_, 1);
+  status_layout->addWidget(pixel_);
+  layout->addWidget(status_bar);
   context.addWidget(widget_);
   reception_ = std::make_shared<Reception>();
+
+  connect(settings_toggle_, &QPushButton::toggled, this, [this](bool checked) {
+    settings_panel_->setVisible(checked);
+    settings_toggle_->setText(checked ? "Settings ▴" : "Settings ▾");
+  });
 
   connect(refresh, &QPushButton::clicked, this, [this]() {refreshTopics();});
   connect(topic_->lineEdit(), &QLineEdit::editingFinished, this, [this]() {changeTopic();});
@@ -262,7 +423,11 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
       minimum_->setValue(low); maximum_->setValue(high);
       manual_initialized_ = true;
     }
-    minimum_->setEnabled(!checked); maximum_->setEnabled(!checked);
+    for (auto * spin : {minimum_, maximum_}) {
+      spin->setReadOnly(checked);
+      spin->style()->unpolish(spin);
+      spin->style()->polish(spin);
+    }
     updateRange();
   });
   connect(minimum_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) {updateRange();});
@@ -300,7 +465,7 @@ void ImageView::changeTopic()
     pause_->setChecked(false);
   }
   paused_ = false;
-  pause_->setText("Pause");
+  updatePauseButton(pause_, false);
   mode_->setCurrentIndex(0);
   settings_.mode = Mode::Auto;
   subscribe();
@@ -336,7 +501,11 @@ void ImageView::subscribe()
     std::lock_guard<std::mutex> lock(state->mutex);
     if (state->last_received.time_since_epoch().count() != 0) {
       const double interval = std::chrono::duration<double>(now - state->last_received).count();
-      if (interval > 0) {state->hz = state->hz == 0 ? 1.0 / interval : 0.8 * state->hz + 0.2 / interval;}
+      if (interval > 0) {
+        const double rate = static_cast<double>(message->data.size()) / interval;
+        state->hz = state->hz == 0 ? 1.0 / interval : 0.8 * state->hz + 0.2 / interval;
+        state->bytes_per_sec = state->bytes_per_sec == 0 ? rate : 0.8 * state->bytes_per_sec + 0.2 * rate;
+      }
     }
     state->last_received = now;
     state->pending = Message(message);
@@ -364,20 +533,21 @@ void ImageView::subscribe()
 void ImageView::tick()
 {
   if (topic_name_.isEmpty()) {return;}
-  if (!subscription_error_.isEmpty()) {status_->setText(subscription_error_); return;}
+  if (!subscription_error_.isEmpty()) {setStatusText(status_, subscription_error_); return;}
   auto state = reception_;
   std::optional<Message> next;
   std::chrono::steady_clock::time_point last;
   double hz;
+  double bytes_per_sec;
   bool incompatible;
   {
     std::lock_guard<std::mutex> lock(state->mutex);
     if (!paused_ && state->pending) {next = std::move(state->pending); state->pending.reset();}
-    last = state->last_received; hz = state->hz; incompatible = state->qos_error;
+    last = state->last_received; hz = state->hz; bytes_per_sec = state->bytes_per_sec; incompatible = state->qos_error;
   }
   if (next) {displayed_ = std::move(next); render();}
   if (last.time_since_epoch().count() == 0) {
-    status_->setText(incompatible ? "QoS incompatible; change reliability" :
+    setStatusText(status_, incompatible ? "QoS incompatible; change reliability" :
       paused_ ? "Paused | Waiting for image" : "Waiting for image");
     // A manually entered topic may appear later with a different message type.
     const auto now = std::chrono::steady_clock::now();
@@ -399,10 +569,10 @@ void ImageView::tick()
   if (states.isEmpty()) {states << "Live";}
   QString state_text = states.join(" | ");
   if (!result_.image.isNull()) {
-    state_text += QString(" | %1 x %2 | %3 | %4 Hz").arg(result_.image.width()).arg(result_.image.height())
-      .arg(QString::fromStdString(result_.encoding)).arg(hz, 0, 'f', 1);
+    state_text += QString(" | %1 x %2 | %3 | %4 Hz | %5").arg(result_.image.width()).arg(result_.image.height())
+      .arg(QString::fromStdString(result_.encoding)).arg(hz, 0, 'f', 1).arg(formatBandwidth(bytes_per_sec));
   }
-  status_->setText(state_text);
+  setStatusText(status_, state_text);
 }
 
 void ImageView::render()
@@ -431,7 +601,7 @@ void ImageView::updateRange()
 void ImageView::setPaused(bool paused)
 {
   paused_ = paused;
-  pause_->setText(paused ? "Resume" : "Pause");
+  updatePauseButton(pause_, paused);
   if (!paused) {tick();}
 }
 

@@ -50,6 +50,7 @@ private:
     std::optional<Message> pending;
     std::chrono::steady_clock::time_point last_received{};
     double hz = 0;
+    double bytes_per_sec = 0;
     bool qos_error = false;
   };
 
@@ -62,6 +63,8 @@ private:
   QDoubleSpinBox * minimum_ = nullptr;
   QDoubleSpinBox * maximum_ = nullptr;
   QPushButton * pause_ = nullptr;
+  QPushButton * settings_toggle_ = nullptr;
+  QWidget * settings_panel_ = nullptr;
   QLabel * status_ = nullptr;
   QLabel * pixel_ = nullptr;
   LegendWidget * legend_ = nullptr;
