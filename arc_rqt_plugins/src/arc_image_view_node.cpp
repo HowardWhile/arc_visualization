@@ -16,7 +16,9 @@
 #include <QAbstractItemView>
 #include <QAction>
 #include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
+#include <QCursor>
 #include <QDateTime>
 #include <QFileDialog>
 #include <QFrame>
@@ -29,10 +31,12 @@
 #include <QPalette>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QStyleOptionFrame>
 #include <QTimer>
+#include <QToolTip>
 #include <QVBoxLayout>
 #include <pluginlib/class_list_macros.hpp>
 
@@ -168,6 +172,22 @@ void updateAutoRangeButton(QPushButton * button, bool automatic)
     "Manual range — click to switch to auto range");
 }
 
+QIcon makeSettingsIcon(const QIcon & base_icon, bool modified, const QPalette & palette)
+{
+  if (!modified) {return base_icon;}
+  QPixmap pixmap = base_icon.pixmap(16, 16);
+  if (pixmap.isNull()) {
+    pixmap = QPixmap(16, 16);
+    pixmap.fill(Qt::transparent);
+  }
+  QPainter painter(&pixmap);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setPen(QPen(palette.color(QPalette::Window), 1.2));
+  painter.setBrush(palette.color(QPalette::Highlight));
+  painter.drawEllipse(QPointF(12.5, 3.5), 3.0, 3.0);
+  return QIcon(pixmap);
+}
+
 void setStatusText(QLabel * label, const QString & text)
 {
   if (label->text() == text) {return;}
@@ -231,23 +251,6 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   if (topic_->view()) {topic_->view()->setTextElideMode(Qt::ElideMiddle);}
   if (topic_->lineEdit()) {topic_->lineEdit()->setPlaceholderText("Select or enter image topic...");}
   updateTopicTooltip(topic_, {});
-  auto * fit = new QPushButton(toolbar);
-  fit->setObjectName("fit");
-  fit->setProperty("iconOnly", true);
-  auto updateFitButton = [this, fit](bool fitted) {
-    if (fitted) {
-      const QIcon icon = QIcon::fromTheme("zoom-original");
-      fit->setIcon(icon);
-      fit->setText(icon.isNull() ? QStringLiteral("1:1") : QString());
-      fit->setToolTip("Actual size (1:1 pixels) — click to toggle Fit / 1:1");
-    } else {
-      fit->setIcon(QIcon::fromTheme(
-        "zoom-fit-best", widget_->style()->standardIcon(QStyle::SP_TitleBarMaxButton)));
-      fit->setText(QString());
-      fit->setToolTip("Fit full image to view — click to toggle Fit / 1:1 (Middle-button double-click)");
-    }
-  };
-  updateFitButton(true);
   settings_toggle_ = new QPushButton(toolbar);
   settings_toggle_->setObjectName("settings_toggle");
   settings_toggle_->setProperty("iconOnly", true);
@@ -257,13 +260,10 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     "preferences-system", widget_->style()->standardIcon(QStyle::SP_FileDialogDetailedView)));
   settings_toggle_->setToolTip("Show settings");
   controls->addWidget(topic_, 1);
-  controls->addWidget(makeSeparator(toolbar));
-  controls->addWidget(fit);
-  controls->addWidget(makeSeparator(toolbar));
   controls->addWidget(settings_toggle_);
   layout->addWidget(toolbar);
 
-  // Collapsible settings bar (QoS, Rotation, Interpretation, Depth range)
+  // Collapsible settings bar (QoS, Fit/1:1, Rotation, Interpretation, Depth range)
   settings_panel_ = new QFrame(widget_);
   settings_panel_->setObjectName("settings_panel");
   auto * ranges = new QHBoxLayout(settings_panel_);
@@ -272,11 +272,28 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   qos_ = new QComboBox(settings_panel_);
   qos_->setObjectName("qos");
   qos_->addItems({"Best Effort", "Reliable"});
-  auto * rotate = new QPushButton("0°", settings_panel_);
-  rotate->setObjectName("rotate");
-  rotate->setIcon(QIcon::fromTheme(
+  auto * fit = new QPushButton(settings_panel_);
+  fit->setObjectName("fit");
+  fit->setProperty("iconOnly", true);
+  auto updateFitButton = [this, fit](bool fitted) {
+    if (fitted) {
+      const QIcon icon = QIcon::fromTheme("zoom-original");
+      fit->setIcon(icon);
+      fit->setText(icon.isNull() ? QStringLiteral("1:1") : QString());
+      fit->setToolTip("Actual size (1:1 pixels) — click to toggle Fit / 1:1 [1]");
+    } else {
+      fit->setIcon(QIcon::fromTheme(
+        "zoom-fit-best", widget_->style()->standardIcon(QStyle::SP_TitleBarMaxButton)));
+      fit->setText(QString());
+      fit->setToolTip("Fit full image to view — click to toggle Fit / 1:1 [F]");
+    }
+  };
+  updateFitButton(true);
+  rotate_ = new QPushButton("0°", settings_panel_);
+  rotate_->setObjectName("rotate");
+  rotate_->setIcon(QIcon::fromTheme(
     "object-rotate-right", widget_->style()->standardIcon(QStyle::SP_BrowserReload)));
-  rotate->setToolTip("Rotate 90° clockwise (0°)");
+  rotate_->setToolTip("Rotate 90° clockwise (0°) [R]");
   mode_ = new QPushButton(settings_panel_);
   mode_->setObjectName("mode");
   mode_->setProperty("iconOnly", true);
@@ -298,7 +315,8 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   ranges->addWidget(makeSettingLabel("QoS", settings_panel_));
   ranges->addWidget(qos_);
   ranges->addWidget(makeSeparator(settings_panel_));
-  ranges->addWidget(rotate);
+  ranges->addWidget(fit);
+  ranges->addWidget(rotate_);
   numeric_controls_ = new QWidget(settings_panel_);
   auto * numeric_layout = new QHBoxLayout(numeric_controls_);
   numeric_layout->setContentsMargins(0, 0, 0, 0);
@@ -323,19 +341,48 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   image_layout->setSpacing(0);
   canvas_ = new ImageCanvas(widget_);
   canvas_->setObjectName("canvas");
+  auto * copy_action = new QAction(
+    QIcon::fromTheme("edit-copy", widget_->style()->standardIcon(QStyle::SP_FileDialogContentsView)),
+    "Copy image\tCtrl+C", canvas_);
+  copy_action->setObjectName("copy");
   auto * save_action = new QAction(
     QIcon::fromTheme("document-save", widget_->style()->standardIcon(QStyle::SP_DialogSaveButton)),
-    "Save image...", canvas_);
+    "Save image...\tCtrl+S", canvas_);
   save_action->setObjectName("save");
+  auto * fit_action = new QAction("Fit to view\tF", canvas_);
+  auto * actual_action = new QAction("Actual size (1:1)\t1", canvas_);
+  auto * rotate_action = new QAction("Rotate 90°\tR", canvas_);
+  auto * pause_action = new QAction("Pause\tSpace", canvas_);
   canvas_->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(copy_action, &QAction::triggered, this, [this]() {copyImage();});
   connect(save_action, &QAction::triggered, this, [this]() {saveImage();});
+  connect(fit_action, &QAction::triggered, this, [this]() {canvas_->fitImage(true);});
+  connect(actual_action, &QAction::triggered, this, [this]() {canvas_->actualSize(true);});
+  connect(rotate_action, &QAction::triggered, this, [this]() {rotateClockwise();});
+  connect(pause_action, &QAction::triggered, this, [this]() {pause_->toggle();});
   connect(canvas_, &QWidget::customContextMenuRequested, this,
-    [this, save_action](const QPoint & pos) {
-      save_action->setEnabled(!result_.image.isNull());
+    [this, copy_action, save_action, fit_action, actual_action, rotate_action, pause_action](const QPoint & pos) {
+      const bool has_image = !result_.image.isNull();
+      copy_action->setEnabled(has_image);
+      save_action->setEnabled(has_image);
+      fit_action->setEnabled(has_image);
+      actual_action->setEnabled(has_image);
+      rotate_action->setEnabled(has_image);
+      pause_action->setText(paused_ ? "Resume\tSpace" : "Pause\tSpace");
       QMenu menu(canvas_);
+      menu.addAction(copy_action);
       menu.addAction(save_action);
+      menu.addSeparator();
+      menu.addAction(fit_action);
+      menu.addAction(actual_action);
+      menu.addAction(rotate_action);
+      menu.addSeparator();
+      menu.addAction(pause_action);
       menu.exec(canvas_->mapToGlobal(pos));
     });
+  canvas_->overlayActionClicked = [this]() {
+    qos_->setCurrentIndex(qos_->currentIndex() == 0 ? 1 : 0);
+  };
   benchmark_enabled_ = context.argv().contains("--benchmark");
   canvas_->setBenchmarkEnabled(benchmark_enabled_);
   legend_ = new LegendWidget(widget_);
@@ -367,6 +414,10 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   pixel_->setObjectName("pixel");
   pixel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
   pixel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  zoom_ = new QLabel(status_bar);
+  zoom_->setObjectName("zoom");
+  zoom_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  zoom_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
   const int row_height = std::max({
     status_->sizeHint().height(),
     status_->fontMetrics().height() + 6,
@@ -374,10 +425,12 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   pause_->setFixedSize(row_height, row_height);
   status_->setFixedHeight(row_height);
   pixel_->setFixedHeight(row_height);
+  zoom_->setFixedHeight(row_height);
   status_layout->addWidget(pause_);
   status_layout->addWidget(status_, 1);
   status_layout->addSpacing(6);
   status_layout->addWidget(pixel_);
+  status_layout->addWidget(zoom_);
   layout->addWidget(status_bar);
   context.addWidget(widget_);
 
@@ -393,7 +446,7 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
 
   connect(settings_toggle_, &QPushButton::toggled, this, [this](bool checked) {
     settings_panel_->setVisible(checked);
-    settings_toggle_->setToolTip(checked ? "Hide settings" : "Show settings");
+    updateSettingsIndicator();
   });
 
   connect(topic_->lineEdit(), &QLineEdit::editingFinished, this, [this]() {changeTopic();});
@@ -401,7 +454,10 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     changeTopic();
     topic_->clearFocus();
   });
-  connect(qos_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {subscribe();});
+  connect(qos_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+    updateSettingsIndicator();
+    subscribe();
+  });
   connect(pause_, &QPushButton::toggled, this, [this](bool checked) {setPaused(checked);});
   connect(fit, &QPushButton::clicked, this, [this]() {
     if (canvas_->isFitted()) {
@@ -411,15 +467,15 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     }
   });
   canvas_->fitStateChanged = updateFitButton;
-  connect(rotate, &QPushButton::clicked, this, [this, rotate]() {
-    rotation_ = (rotation_ + 90) % 360;
-    rotate->setText(QString("%1°").arg(rotation_));
-    rotate->setToolTip(QString("Rotate 90° clockwise (%1°)").arg(rotation_));
-    syncPipelineSettings();
-    render();
-    updateStatus();
-  });
-  connect(reset_settings, &QPushButton::clicked, this, [this, rotate]() {
+  canvas_->zoomChanged = [this](double pct) {
+    if (pct <= 0.0) {
+      zoom_->clear();
+    } else {
+      zoom_->setText(QString("%1%").arg(std::lround(pct)));
+    }
+  };
+  connect(rotate_, &QPushButton::clicked, this, [this]() {rotateClockwise();});
+  connect(reset_settings, &QPushButton::clicked, this, [this]() {
     const bool qos_changed = qos_->currentIndex() != 0;
     {
       const QSignalBlocker block_qos(qos_);
@@ -432,11 +488,12 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     updateModeButton(mode_, false);
     updateAutoRangeButton(automatic_, true);
     rotation_ = 0;
-    rotate->setText(QStringLiteral("0°"));
-    rotate->setToolTip(QStringLiteral("Rotate 90° clockwise (0°)"));
+    rotate_->setText(QStringLiteral("0°"));
+    rotate_->setToolTip(QStringLiteral("Rotate 90° clockwise (0°) [R]"));
     settings_ = Settings{};
     manual_initialized_ = false;
     legend_->resetTrack();
+    updateSettingsIndicator();
     syncPipelineSettings();
     if (qos_changed && !topic_name_.isEmpty()) {
       subscribe();
@@ -465,6 +522,7 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
         }
       }
     }
+    updateSettingsIndicator();
     syncPipelineSettings();
     render();
   });
@@ -483,6 +541,7 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     settings_.automatic = checked;
     updateAutoRangeButton(automatic_, checked);
     if (checked) {legend_->resetTrack();}
+    updateSettingsIndicator();
     syncPipelineSettings();
     render();
   });
@@ -496,6 +555,7 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
       automatic_->setChecked(false);
     }
     updateAutoRangeButton(automatic_, false);
+    updateSettingsIndicator();
     syncPipelineSettings();
     render();
   };
@@ -514,9 +574,34 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     render();
   };
   canvas_->pixelChanged = [this](int x, int y) {showPixel(x, y);};
+
+  // Keyboard shortcuts (single-key shortcuts ignore focus inside QLineEdit)
+  auto isEditingText = []() {
+    return qobject_cast<QLineEdit *>(QApplication::focusWidget()) != nullptr;
+  };
+  auto bindKey = [this, isEditingText](const QKeySequence & seq, bool allow_in_text, std::function<void()> fn) {
+    auto * shortcut = new QShortcut(seq, widget_);
+    shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(shortcut, &QShortcut::activated, this, [isEditingText, allow_in_text, fn = std::move(fn)]() {
+      if (!allow_in_text && isEditingText()) {return;}
+      fn();
+    });
+  };
+  bindKey(QKeySequence(Qt::Key_Space), false, [this]() {pause_->toggle();});
+  bindKey(QKeySequence(Qt::Key_F), false, [this]() {canvas_->fitImage(true);});
+  bindKey(QKeySequence(Qt::Key_1), false, [this]() {canvas_->actualSize(true);});
+  bindKey(QKeySequence(Qt::Key_R), false, [this]() {rotateClockwise();});
+  bindKey(QKeySequence::Save, true, [this]() {saveImage();});
+  bindKey(QKeySequence::Copy, false, [this]() {
+    if (status_->hasSelectedText()) {return;}
+    copyImage();
+  });
+
   timer_ = new QTimer(widget_);
   connect(timer_, &QTimer::timeout, this, [this]() {tick();});
   timer_->start(200);
+  updateSettingsIndicator();
+  updateCanvasOverlay();
   refreshTopics();
 }
 
@@ -553,12 +638,14 @@ void ImageView::changeTopic()
   paused_ = false;
   has_displayed_status_ = false;
   updatePauseButton(pause_, false);
+  canvas_->setPausedOverlay(false);
   {
     const QSignalBlocker block_mode(mode_);
     mode_->setChecked(false);
   }
   updateModeButton(mode_, false);
   settings_.mode = Mode::Auto;
+  updateSettingsIndicator();
   syncPipelineSettings();
   subscribe();
 }
@@ -592,6 +679,7 @@ void ImageView::subscribe()
       status_->setText(res.error);
       break;
   }
+  updateCanvasOverlay();
 }
 
 void ImageView::presentReady()
@@ -628,14 +716,19 @@ void ImageView::tick()
 
 void ImageView::updateStatus()
 {
-  if (topic_name_.isEmpty() || !subscriber_) {return;}
+  if (topic_name_.isEmpty() || !subscriber_) {
+    updateCanvasOverlay();
+    return;
+  }
   if (!subscriber_->subscriptionError().isEmpty()) {
     setStatusText(status_, subscriber_->subscriptionError());
+    updateCanvasOverlay();
     return;
   }
   const StreamStats s = subscriber_->stats();
   if (!s.has_received) {
     setStatusText(status_, s.qos_error ? "QoS incompatible; change reliability" : "Waiting for image");
+    updateCanvasOverlay();
     if (subscriber_->pollPublisherChanged()) {subscribe();}
     return;
   }
@@ -671,18 +764,81 @@ void ImageView::applyResult()
   legend_->setVisible(show_legend);
   if (show_legend) {legend_->setState(result_, settings_);}
   numeric_controls_->setVisible(result_.image.isNull() || show_legend);
+  updateCanvasOverlay();
+}
+
+void ImageView::rotateClockwise()
+{
+  rotation_ = (rotation_ + 90) % 360;
+  rotate_->setText(QString("%1°").arg(rotation_));
+  rotate_->setToolTip(QString("Rotate 90° clockwise (%1°) [R]").arg(rotation_));
+  updateSettingsIndicator();
+  syncPipelineSettings();
+  render();
+  updateStatus();
 }
 
 void ImageView::setPaused(bool paused)
 {
   paused_ = paused;
   updatePauseButton(pause_, paused);
+  canvas_->setPausedOverlay(paused);
   syncPipelineSettings(paused);
   if (!paused && subscriber_ && pipeline_) {
     if (auto latest = subscriber_->takePending()) {
       pipeline_->submitLatest(std::move(*latest));
     }
   }
+}
+
+void ImageView::updateSettingsIndicator()
+{
+  if (!settings_toggle_ || !widget_) {return;}
+  const bool modified =
+    (qos_ && qos_->currentIndex() != 0) ||
+    rotation_ != 0 ||
+    settings_.mode != Mode::Auto ||
+    !settings_.automatic;
+  const QIcon base = QIcon::fromTheme(
+    "preferences-system", widget_->style()->standardIcon(QStyle::SP_FileDialogDetailedView));
+  settings_toggle_->setIcon(makeSettingsIcon(base, modified, settings_toggle_->palette()));
+  const bool open = settings_toggle_->isChecked();
+  if (modified) {
+    settings_toggle_->setToolTip(open ? "Hide settings (modified)" : "Show settings (modified)");
+  } else {
+    settings_toggle_->setToolTip(open ? "Hide settings" : "Show settings");
+  }
+}
+
+void ImageView::updateCanvasOverlay()
+{
+  if (!canvas_) {return;}
+  if (!result_.image.isNull()) {
+    canvas_->setOverlayState({});
+    return;
+  }
+  if (topic_name_.isEmpty()) {
+    canvas_->setOverlayState(
+      "No image topic selected",
+      "Select or enter a topic above to start viewing");
+    return;
+  }
+  if (subscriber_ && !subscriber_->subscriptionError().isEmpty()) {
+    canvas_->setOverlayState("Subscription failed", subscriber_->subscriptionError());
+    return;
+  }
+  if (subscriber_) {
+    const StreamStats s = subscriber_->stats();
+    if (s.qos_error) {
+      const QString target = qos_->currentIndex() == 0 ? "Reliable" : "Best Effort";
+      canvas_->setOverlayState(
+        "QoS incompatible",
+        "Publisher reliability does not match current setting",
+        QString("Switch to %1").arg(target));
+      return;
+    }
+  }
+  canvas_->setOverlayState("Waiting for image", topic_name_);
 }
 
 void ImageView::showPixel(int x, int y)
@@ -722,6 +878,16 @@ QImage ImageView::snapshot() const
   painter.drawImage(0, 0, result_.image);
   painter.drawImage(result_.image.width(), 0, legendImage(result_, h));
   return output;
+}
+
+void ImageView::copyImage()
+{
+  const QImage image = snapshot();
+  if (image.isNull()) {return;}
+  if (auto * clipboard = QApplication::clipboard()) {
+    clipboard->setImage(image);
+    QToolTip::showText(QCursor::pos(), "Copied image to clipboard", canvas_, {}, 1200);
+  }
 }
 
 void ImageView::saveImage()
@@ -772,9 +938,9 @@ void ImageView::restoreSettings(const qt_gui_cpp::Settings &, const qt_gui_cpp::
 {
   const int saved_rotation = instance.value("rotation", 0).toInt();
   rotation_ = (saved_rotation == 90 || saved_rotation == 180 || saved_rotation == 270) ? saved_rotation : 0;
-  if (auto * rotate = widget_->findChild<QPushButton *>("rotate")) {
-    rotate->setText(QString("%1°").arg(rotation_));
-    rotate->setToolTip(QString("Rotate 90° clockwise (%1°)").arg(rotation_));
+  if (rotate_) {
+    rotate_->setText(QString("%1°").arg(rotation_));
+    rotate_->setToolTip(QString("Rotate 90° clockwise (%1°) [R]").arg(rotation_));
   }
   settings_.minimum = instance.value("minimum", 0.0).toDouble();
   settings_.maximum = instance.value("maximum", 10.0).toDouble();
@@ -791,8 +957,10 @@ void ImageView::restoreSettings(const qt_gui_cpp::Settings &, const qt_gui_cpp::
   }
   updateModeButton(mode_, grayscale);
   settings_.mode = grayscale ? Mode::Image : Mode::Auto;
+  updateSettingsIndicator();
   syncPipelineSettings(false);
   legend_->setState(result_, settings_);
+  updateCanvasOverlay();
 }
 }
 

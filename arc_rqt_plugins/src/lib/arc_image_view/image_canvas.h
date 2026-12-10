@@ -8,9 +8,11 @@
 #include <QImage>
 #include <QPoint>
 #include <QPointF>
+#include <QString>
 #include <QTimer>
 
 class QGraphicsPixmapItem;
+class QPushButton;
 
 namespace arc_rqt_plugins
 {
@@ -21,8 +23,14 @@ public:
 
   void setImage(const QImage & image, const cv::Mat & values = cv::Mat(), bool depth = false);
   bool isFitted() const {return fit_;}
+  double zoomPercent() const;
   void fitImage(bool animate = false);
   void actualSize(bool animate = false);
+  void setPausedOverlay(bool paused);
+  void setOverlayState(
+    const QString & title,
+    const QString & subtitle = {},
+    const QString & action_text = {});
 
   void setBenchmarkEnabled(bool enabled) {benchmark_.setEnabled(enabled);}
   void resetBenchmark() {benchmark_.reset();}
@@ -35,6 +43,8 @@ public:
 
   std::function<void(int, int)> pixelChanged;
   std::function<void(bool)> fitStateChanged;
+  std::function<void(double)> zoomChanged;
+  std::function<void()> overlayActionClicked;
 
 protected:
   void paintEvent(QPaintEvent * event) override;
@@ -52,10 +62,15 @@ private:
   double fitScale() const;
   QString formatCellValue(int x, int y, double cell) const;
   void setFitState(bool fitted);
+  void notifyZoom();
   void updatePixel();
+  void drawEmptyOverlay() const;
+  void drawPausedBadge() const;
+  void positionOverlayAction();
 
   QGraphicsScene scene_;
   QGraphicsPixmapItem * item_ = nullptr;
+  QPushButton * overlay_action_ = nullptr;
   QTimer zoom_timer_;
   BenchmarkOverlay benchmark_;
   ZoomMode zoom_mode_ = ZoomMode::Wheel;
@@ -67,7 +82,10 @@ private:
   cv::Mat values_;
   bool depth_ = false;
   bool fit_ = true;
+  bool paused_overlay_ = false;
   bool hovering_ = false;
+  QString overlay_title_;
+  QString overlay_subtitle_;
   QPoint mouse_position_;
 };
 }

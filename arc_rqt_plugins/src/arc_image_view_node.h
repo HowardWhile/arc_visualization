@@ -39,15 +39,20 @@ private:
   void updateStatus();
   void render();
   void applyResult();
+  void copyImage();
   void saveImage();
+  void rotateClockwise();
   void setPaused(bool paused);
   void showPixel(int x, int y);
+  void updateSettingsIndicator();
+  void updateCanvasOverlay();
   QImage snapshot() const;
 
   QWidget * widget_ = nullptr;
   ImageCanvas * canvas_ = nullptr;
   QComboBox * topic_ = nullptr;
   QComboBox * qos_ = nullptr;
+  QPushButton * rotate_ = nullptr;
   QPushButton * mode_ = nullptr;
   QPushButton * automatic_ = nullptr;
   QPushButton * pause_ = nullptr;
@@ -56,6 +61,7 @@ private:
   QWidget * numeric_controls_ = nullptr;
   QLabel * status_ = nullptr;
   QLabel * pixel_ = nullptr;
+  QLabel * zoom_ = nullptr;
   LegendWidget * legend_ = nullptr;
   QTimer * timer_ = nullptr;
 

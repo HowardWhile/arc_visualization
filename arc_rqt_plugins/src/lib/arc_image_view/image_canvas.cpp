@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <QFontMetrics>
 #include <QGraphicsPixmapItem>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPushButton>
 #include <QStringList>
 #include <QTransform>
 #include <QWheelEvent>
@@ -27,6 +29,18 @@ ImageCanvas::ImageCanvas(QWidget * parent)
   setMinimumSize(120, 100);
   zoom_timer_.setInterval(16);
   connect(&zoom_timer_, &QTimer::timeout, this, [this]() {stepZoom();});
+
+  overlay_action_ = new QPushButton(viewport());
+  overlay_action_->setObjectName("overlay_action");
+  overlay_action_->setCursor(Qt::PointingHandCursor);
+  overlay_action_->setStyleSheet(
+    "QPushButton { background-color: palette(highlight); color: palette(highlighted-text);"
+    " border: none; border-radius: 4px; padding: 5px 12px; font-weight: 600; }"
+    "QPushButton:hover { opacity: 0.9; }");
+  overlay_action_->hide();
+  connect(overlay_action_, &QPushButton::clicked, this, [this]() {
+    if (overlayActionClicked) {overlayActionClicked();}
+  });
 }
 
 void ImageCanvas::setImage(const QImage & image, const cv::Mat & values, bool depth)
@@ -38,17 +52,26 @@ void ImageCanvas::setImage(const QImage & image, const cv::Mat & values, bool de
   item_->setPixmap(QPixmap::fromImage(image));
   scene_.setSceneRect(item_->boundingRect());
   if (changed) {fitImage();}
+  positionOverlayAction();
+  notifyZoom();
   updatePixel();
   viewport()->update();
+}
+
+double ImageCanvas::zoomPercent() const
+{
+  if (item_->pixmap().isNull()) {return 0.0;}
+  return transform().m11() * 100.0;
 }
 
 void ImageCanvas::fitImage(bool animate)
 {
   zoom_timer_.stop();
   setFitState(true);
-  if (item_->pixmap().isNull()) {updatePixel(); return;}
+  if (item_->pixmap().isNull()) {notifyZoom(); updatePixel(); return;}
   if (!animate) {
     fitInView(item_, Qt::KeepAspectRatio);
+    notifyZoom();
     updatePixel();
     return;
   }
@@ -56,6 +79,7 @@ void ImageCanvas::fitImage(bool animate)
   const double target = fitScale();
   if (current <= 0 || target <= 0) {
     fitInView(item_, Qt::KeepAspectRatio);
+    notifyZoom();
     updatePixel();
     return;
   }
@@ -72,10 +96,11 @@ void ImageCanvas::actualSize(bool animate)
 {
   zoom_timer_.stop();
   setFitState(false);
-  if (item_->pixmap().isNull()) {updatePixel(); return;}
+  if (item_->pixmap().isNull()) {notifyZoom(); updatePixel(); return;}
   if (!animate) {
     resetTransform();
     centerOn(item_->boundingRect().center());
+    notifyZoom();
     updatePixel();
     return;
   }
@@ -83,6 +108,7 @@ void ImageCanvas::actualSize(bool animate)
   if (current <= 0) {
     resetTransform();
     centerOn(item_->boundingRect().center());
+    notifyZoom();
     updatePixel();
     return;
   }
@@ -95,24 +121,53 @@ void ImageCanvas::actualSize(bool animate)
   }
 }
 
+void ImageCanvas::setPausedOverlay(bool paused)
+{
+  if (paused_overlay_ == paused) {return;}
+  paused_overlay_ = paused;
+  viewport()->update();
+}
+
+void ImageCanvas::setOverlayState(
+  const QString & title, const QString & subtitle, const QString & action_text)
+{
+  if (overlay_title_ == title && overlay_subtitle_ == subtitle &&
+    overlay_action_->text() == action_text)
+  {
+    return;
+  }
+  overlay_title_ = title;
+  overlay_subtitle_ = subtitle;
+  overlay_action_->setText(action_text);
+  positionOverlayAction();
+  viewport()->update();
+}
+
 void ImageCanvas::paintEvent(QPaintEvent * event)
 {
   if (!benchmark_.isEnabled()) {
     QGraphicsView::paintEvent(event);
-    return;
+  } else {
+    const auto t0 = std::chrono::steady_clock::now();
+    QGraphicsView::paintEvent(event);
+    const double paint_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    benchmark_.onPainted(paint_ms);
+    benchmark_.draw(viewport());
   }
-  const auto t0 = std::chrono::steady_clock::now();
-  QGraphicsView::paintEvent(event);
-  const double paint_ms =
-    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-  benchmark_.onPainted(paint_ms);
-  benchmark_.draw(viewport());
+  if (image_.isNull() && !overlay_title_.isEmpty()) {
+    drawEmptyOverlay();
+  }
+  if (paused_overlay_ && !image_.isNull()) {
+    drawPausedBadge();
+  }
 }
 
 void ImageCanvas::resizeEvent(QResizeEvent * event)
 {
   QGraphicsView::resizeEvent(event);
   if (fit_) {fitImage();}
+  positionOverlayAction();
 }
 
 void ImageCanvas::wheelEvent(QWheelEvent * event)
@@ -240,12 +295,14 @@ void ImageCanvas::stepZoom()
       }
       zoom_timer_.stop();
       zoom_mode_ = ZoomMode::Wheel;
+      notifyZoom();
       updatePixel();
       return;
     }
     const double step = std::pow(ratio, 0.25);
     scale(step, step);
     centerOn(cur_center + center_delta * 0.25);
+    notifyZoom();
     updatePixel();
     return;
   }
@@ -262,6 +319,7 @@ void ImageCanvas::stepZoom()
     const QPointF viewport_center(viewport()->width() * 0.5, viewport()->height() * 0.5);
     centerOn(zoom_scene_pos_ - (zoom_viewport_pos_ - viewport_center) / new_scale);
   }
+  notifyZoom();
   updatePixel();
 }
 
@@ -307,10 +365,89 @@ void ImageCanvas::setFitState(bool fitted)
   if (fitStateChanged) {fitStateChanged(fit_);}
 }
 
+void ImageCanvas::notifyZoom()
+{
+  if (zoomChanged) {zoomChanged(zoomPercent());}
+}
+
 void ImageCanvas::updatePixel()
 {
   if (!hovering_ || !pixelChanged) {return;}
   const QPointF p = item_->mapFromScene(mapToScene(mouse_position_));
   pixelChanged(static_cast<int>(std::floor(p.x())), static_cast<int>(std::floor(p.y())));
+}
+
+void ImageCanvas::drawEmptyOverlay() const
+{
+  QPainter painter(viewport());
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const QRect vp = viewport()->rect();
+  const int center_y = vp.center().y() - (overlay_action_->isVisible() ? 18 : 0);
+
+  QFont title_font = painter.font();
+  title_font.setPixelSize(15);
+  title_font.setWeight(QFont::Medium);
+  painter.setFont(title_font);
+  painter.setPen(QColor(210, 216, 224));
+  const QRect title_rect(16, center_y - 24, vp.width() - 32, 24);
+  painter.drawText(title_rect, Qt::AlignHCenter | Qt::AlignVCenter, overlay_title_);
+
+  if (!overlay_subtitle_.isEmpty()) {
+    QFont sub_font = painter.font();
+    sub_font.setPixelSize(12);
+    sub_font.setWeight(QFont::Normal);
+    painter.setFont(sub_font);
+    painter.setPen(QColor(139, 148, 158));
+    const QRect sub_rect(16, center_y + 4, vp.width() - 32, 20);
+    const QString elided = QFontMetrics(sub_font).elidedText(
+      overlay_subtitle_, Qt::ElideMiddle, sub_rect.width());
+    painter.drawText(sub_rect, Qt::AlignHCenter | Qt::AlignVCenter, elided);
+  }
+}
+
+void ImageCanvas::drawPausedBadge() const
+{
+  QPainter painter(viewport());
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  QFont font = painter.font();
+  font.setPixelSize(11);
+  font.setWeight(QFont::DemiBold);
+  painter.setFont(font);
+  const QString label = QStringLiteral("PAUSED");
+  const QFontMetrics fm(font);
+  const int dot = 7;
+  const int gap = 6;
+  const int pad_x = 10;
+  const int pad_y = 5;
+  const int width = pad_x * 2 + dot + gap + fm.horizontalAdvance(label);
+  const int height = fm.height() + pad_y * 2;
+  const int margin = 10;
+  const QRect box(viewport()->width() - width - margin, margin, width, height);
+
+  painter.setPen(QPen(QColor(245, 166, 35, 190), 1));
+  painter.setBrush(QColor(18, 20, 24, 212));
+  painter.drawRoundedRect(box, 5, 5);
+
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(QColor(245, 166, 35));
+  painter.drawEllipse(QPointF(box.left() + pad_x + dot * 0.5, box.center().y() + 0.5), dot * 0.5, dot * 0.5);
+
+  painter.setPen(QColor(250, 224, 172));
+  painter.drawText(
+    QRect(box.left() + pad_x + dot + gap, box.top(), fm.horizontalAdvance(label), box.height()),
+    Qt::AlignLeft | Qt::AlignVCenter, label);
+}
+
+void ImageCanvas::positionOverlayAction()
+{
+  if (!overlay_action_) {return;}
+  const bool show = image_.isNull() && !overlay_title_.isEmpty() && !overlay_action_->text().isEmpty();
+  overlay_action_->setVisible(show);
+  if (!show) {return;}
+  overlay_action_->adjustSize();
+  const QRect vp = viewport()->rect();
+  const int x = (vp.width() - overlay_action_->width()) / 2;
+  const int y = vp.center().y() + 14;
+  overlay_action_->move(x, y);
 }
 }
