@@ -5,9 +5,13 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <mutex>
 #include <optional>
+#include <thread>
 #include <variant>
 #include <QString>
 
@@ -26,6 +30,7 @@ class ImageView : public rqt_gui_cpp::Plugin
 {
 public:
   ImageView();
+  ~ImageView() override;
   void initPlugin(qt_gui_cpp::PluginContext & context) override;
   void shutdownPlugin() override;
   void saveSettings(qt_gui_cpp::Settings &, qt_gui_cpp::Settings & settings) const override;
@@ -33,11 +38,38 @@ public:
 private:
   using Message = std::variant<sensor_msgs::msg::Image::ConstSharedPtr,
     sensor_msgs::msg::CompressedImage::ConstSharedPtr>;
+  struct ReadyFrame
+  {
+    Message message;
+    ImageResult result;
+    uint64_t generation = 0;
+    double process_ms = 0.0;
+  };
+  struct Pipeline
+  {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool stop = false;
+    bool paused = false;
+    uint64_t generation = 0;
+    Settings settings;
+    int rotation = 0;
+    std::optional<Message> job;
+    uint64_t job_generation = 0;
+    std::optional<ReadyFrame> ready;
+    std::atomic<bool> present_scheduled{false};
+    std::atomic<double> worker_cpu_s{0.0};
+  };
   void refreshTopics();
   void changeTopic();
   void subscribe();
+  void workerLoop(const std::shared_ptr<Pipeline> & pipeline);
+  void presentReady();
+  void syncPipelineSettings(bool drop_ready = true);
   void tick();
+  void updateStatus();
   void render();
+  void applyResult();
   void saveImage();
   void setPaused(bool paused);
   void showPixel(int x, int y);
@@ -69,10 +101,14 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr raw_sub_;
   rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr compressed_sub_;
   std::shared_ptr<Reception> reception_;
+  std::shared_ptr<Pipeline> pipeline_;
+  std::thread worker_;
   std::optional<Message> displayed_;
   bool subscribed_compressed_ = false;
   bool paused_ = false;
   bool manual_initialized_ = false;
+  bool benchmark_enabled_ = false;
+  bool has_displayed_status_ = false;
   int rotation_ = 0;
   Settings settings_;
   ImageResult result_;
