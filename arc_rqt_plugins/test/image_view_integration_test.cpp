@@ -409,6 +409,7 @@ TEST_F(ImageViewIntegration, ManuallyEnteredCompressedTopicCanAppearLater)
 TEST_F(ImageViewIntegration, PerspectiveRestoresTopicAndManualDepthRange)
 {
   publish(1000, 2000);
+  proxy.widget->findChild<QComboBox *>("mode")->setCurrentIndex(1);
   proxy.widget->findChild<QCheckBox *>("auto_range")->setChecked(false);
   proxy.widget->findChild<QDoubleSpinBox *>("minimum")->setValue(0.5);
   proxy.widget->findChild<QDoubleSpinBox *>("maximum")->setValue(5.0);
@@ -423,6 +424,7 @@ TEST_F(ImageViewIntegration, PerspectiveRestoresTopicAndManualDepthRange)
   other.restoreSettings(settings, settings);
   ASSERT_NE(other_proxy.widget, nullptr);
   EXPECT_EQ(other_proxy.widget->findChild<QComboBox *>("topic")->currentText(), "/image_view_test");
+  EXPECT_EQ(other_proxy.widget->findChild<QComboBox *>("mode")->currentIndex(), 1);
   EXPECT_FALSE(other_proxy.widget->findChild<QCheckBox *>("auto_range")->isChecked());
   EXPECT_DOUBLE_EQ(other_proxy.widget->findChild<QDoubleSpinBox *>("minimum")->value(), 0.5);
   EXPECT_DOUBLE_EQ(other_proxy.widget->findChild<QDoubleSpinBox *>("maximum")->value(), 5.0);

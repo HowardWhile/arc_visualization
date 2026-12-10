@@ -116,7 +116,22 @@ private:
   QPoint mouse_position_;
 };
 
-// The palette is a linear interpolation from red (near) to blue (far).
+static bool hasLegend(const ImageResult & result)
+{
+  return !result.image.isNull() && (result.depth || result.values.type() == CV_64F);
+}
+
+static QColor legendColor(bool depth, int level)
+{
+  return depth ? QColor(255 - level, 0, level) : QColor(level, level, level);
+}
+
+static QString legendValueText(const ImageResult & result, double value)
+{
+  return QString::number(value, 'g', 5) + (result.depth ? " m" : "");
+}
+
+// Depth uses red (near) to blue (far); numeric grayscale uses black (min) to white (max).
 static QImage legendImage(const ImageResult & result, int height, int width = 125)
 {
   height = std::max(height, 80);
@@ -126,26 +141,26 @@ static QImage legendImage(const ImageResult & result, int height, int width = 12
   painter.setPen(Qt::black);
   if (!result.valid) {
     painter.drawText(image.rect().adjusted(4, 4, -4, -4), Qt::AlignCenter | Qt::TextWordWrap,
-      QStringLiteral("No valid\ndepth values"));
+      result.depth ? QStringLiteral("No valid\ndepth values") : QStringLiteral("No valid\nvalues"));
     return image;
   }
   const int top = 20;
   const int bottom = height - 20;
   for (int y = top; y <= bottom; ++y) {
     const double t = static_cast<double>(y - top) / static_cast<double>(bottom - top);
-    const int blue = result.minimum == result.maximum ? 128 : static_cast<int>(std::lround(t * 255));
-    painter.setPen(QColor(255 - blue, 0, blue));
+    const int level = result.minimum == result.maximum ? 128 : static_cast<int>(std::lround(t * 255));
+    painter.setPen(legendColor(result.depth, level));
     painter.drawLine(5, y, 25, y);
   }
   painter.setPen(Qt::black);
   if (result.minimum == result.maximum) {
     painter.drawText(QRect(30, height / 2 - 12, width - 30, 24), Qt::AlignVCenter,
-      QString::number(result.minimum, 'g', 5) + " m");
+      legendValueText(result, result.minimum));
   } else {
     painter.drawText(QRect(30, 0, width - 30, 35), Qt::AlignVCenter,
-      QString::number(result.minimum, 'g', 5) + " m");
+      legendValueText(result, result.minimum));
     painter.drawText(QRect(30, height - 35, width - 30, 35), Qt::AlignVCenter,
-      QString::number(result.maximum, 'g', 5) + " m");
+      legendValueText(result, result.maximum));
   }
   return image;
 }
@@ -168,7 +183,7 @@ protected:
     painter.setPen(fg);
     if (!result_.valid) {
       painter.drawText(rect().adjusted(6, 6, -6, -6), Qt::AlignCenter | Qt::TextWordWrap,
-        QStringLiteral("No valid\ndepth values"));
+        result_.depth ? QStringLiteral("No valid\ndepth values") : QStringLiteral("No valid\nvalues"));
       return;
     }
     const int pad = 16;
@@ -179,8 +194,8 @@ protected:
     const int bar_right = bar_left + bar_width;
     for (int y = top; y <= bottom; ++y) {
       const double t = static_cast<double>(y - top) / static_cast<double>(bottom - top);
-      const int blue = result_.minimum == result_.maximum ? 128 : static_cast<int>(std::lround(t * 255));
-      painter.setPen(QColor(255 - blue, 0, blue));
+      const int level = result_.minimum == result_.maximum ? 128 : static_cast<int>(std::lround(t * 255));
+      painter.setPen(legendColor(result_.depth, level));
       painter.drawLine(bar_left, y, bar_right, y);
     }
     painter.setPen(border);
@@ -191,14 +206,14 @@ protected:
     if (result_.minimum == result_.maximum) {
       painter.drawLine(bar_right + 1, (top + bottom) / 2, bar_right + 5, (top + bottom) / 2);
       painter.drawText(QRect(text_left, (top + bottom) / 2 - 12, text_width, 24),
-        Qt::AlignVCenter | Qt::AlignLeft, QString::number(result_.minimum, 'g', 5) + " m");
+        Qt::AlignVCenter | Qt::AlignLeft, legendValueText(result_, result_.minimum));
     } else {
       painter.drawLine(bar_right + 1, top, bar_right + 5, top);
       painter.drawText(QRect(text_left, top - 10, text_width, 20),
-        Qt::AlignVCenter | Qt::AlignLeft, QString::number(result_.minimum, 'g', 5) + " m");
+        Qt::AlignVCenter | Qt::AlignLeft, legendValueText(result_, result_.minimum));
       painter.drawLine(bar_right + 1, bottom, bar_right + 5, bottom);
       painter.drawText(QRect(text_left, bottom - 10, text_width, 20),
-        Qt::AlignVCenter | Qt::AlignLeft, QString::number(result_.maximum, 'g', 5) + " m");
+        Qt::AlignVCenter | Qt::AlignLeft, legendValueText(result_, result_.maximum));
     }
   }
 private:
@@ -344,7 +359,7 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   ranges->addWidget(makeSettingLabel("QoS", settings_panel_));
   ranges->addWidget(qos_);
   ranges->addWidget(makeSeparator(settings_panel_));
-  ranges->addWidget(makeSettingLabel("Interpretation", settings_panel_));
+  ranges->addWidget(makeSettingLabel("Mode", settings_panel_));
   ranges->addWidget(mode_);
   ranges->addWidget(automatic_);
   ranges->addWidget(makeSettingLabel("Near", settings_panel_));
@@ -415,7 +430,7 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   connect(automatic_, &QCheckBox::toggled, this, [this](bool checked) {
     if (!checked && !manual_initialized_) {
       double low = 0, high = 10;
-      if (result_.depth && result_.valid) {
+      if (result_.valid && (result_.depth || result_.values.type() == CV_64F)) {
         low = result_.minimum; high = result_.maximum;
         if (low == high) {low = std::max(0.0, low - 0.5); high = std::max(low + 1.0, high + 0.5);}
       }
@@ -579,8 +594,13 @@ void ImageView::render()
 {
   if (!displayed_) {return;}
   result_ = std::visit([this](const auto & message) {return process(*message, settings_);}, *displayed_);
+  const QString suffix = result_.depth ? " m" : "";
+  if (minimum_->suffix() != suffix) {
+    minimum_->setSuffix(suffix);
+    maximum_->setSuffix(suffix);
+  }
   canvas_->setImage(result_.image);
-  const bool show_legend = result_.depth && !result_.image.isNull();
+  const bool show_legend = hasLegend(result_);
   legend_->setVisible(show_legend);
   if (show_legend) {legend_->setResult(result_);}
 }
@@ -633,7 +653,7 @@ void ImageView::showPixel(int x, int y)
 
 QImage ImageView::snapshot() const
 {
-  if (result_.image.isNull() || !result_.depth) {return result_.image.copy();}
+  if (!hasLegend(result_)) {return result_.image.copy();}
   const int h = std::max(result_.image.height(), 80);
   QImage output(result_.image.width() + 125, h, QImage::Format_RGB888);
   output.fill(Qt::white);
@@ -672,6 +692,7 @@ void ImageView::shutdownPlugin()
 void ImageView::saveSettings(qt_gui_cpp::Settings &, qt_gui_cpp::Settings & instance) const
 {
   instance.setValue("topic", topic_name_);
+  instance.setValue("mode", static_cast<int>(settings_.mode));
   instance.setValue("automatic", settings_.automatic);
   instance.setValue("minimum", settings_.minimum);
   instance.setValue("maximum", settings_.maximum);
@@ -690,6 +711,9 @@ void ImageView::restoreSettings(const qt_gui_cpp::Settings &, const qt_gui_cpp::
   automatic_->setChecked(instance.value("automatic", true).toBool());
   topic_->setEditText(instance.value("topic", "").toString());
   changeTopic();
+  const int saved_mode = std::clamp(instance.value("mode", 0).toInt(), 0, 2);
+  mode_->setCurrentIndex(saved_mode);
+  settings_.mode = static_cast<Mode>(saved_mode);
 }
 }
 

@@ -5,6 +5,8 @@
 #include <cstring>
 #include <limits>
 #include <sstream>
+#include <utility>
+#include <vector>
 #include <cv_bridge/cv_bridge.hpp>
 #include <compressed_depth_image_transport/codec.hpp>
 #include <compressed_depth_image_transport/compression_common.hpp>
@@ -97,6 +99,22 @@ void validateCompressedDepth(const sensor_msgs::msg::CompressedImage & message)
     }
   }
 }
+std::pair<double, double> percentileRange(std::vector<double> & samples)
+{
+  const size_t n = samples.size();
+  const size_t low_index = static_cast<size_t>(std::floor(0.02 * static_cast<double>(n - 1)));
+  const size_t high_index = static_cast<size_t>(std::ceil(0.98 * static_cast<double>(n - 1)));
+  std::nth_element(
+    samples.begin(),
+    samples.begin() + static_cast<std::ptrdiff_t>(low_index),
+    samples.end());
+  const double low = samples[low_index];
+  std::nth_element(
+    samples.begin() + static_cast<std::ptrdiff_t>(low_index),
+    samples.begin() + static_cast<std::ptrdiff_t>(high_index),
+    samples.end());
+  return {low, samples[high_index]};
+}
 }
 
 ImageResult process(const sensor_msgs::msg::CompressedImage & message, const Settings & settings)
@@ -139,21 +157,39 @@ ImageResult process(const sensor_msgs::msg::Image & message, const Settings & se
     }
     auto raw = cv_bridge::toCvCopy(message)->image;
     raw.convertTo(result.values, CV_64F, result.depth && message.encoding == "16UC1" ? 0.001 : 1.0);
+    if (result.depth && message.encoding == "16UC1") {
+      result.values.setTo(
+        std::numeric_limits<double>::quiet_NaN(),
+        raw == std::numeric_limits<uint16_t>::max());
+    }
     double low = std::numeric_limits<double>::infinity();
     double high = -low;
+    std::vector<double> samples;
+    const bool use_percentile = !result.depth && settings.automatic;
+    if (use_percentile) {
+      samples.reserve(static_cast<size_t>(raw.rows) * static_cast<size_t>(raw.cols));
+    }
     for (int y = 0; y < raw.rows; ++y) {
       for (int x = 0; x < raw.cols; ++x) {
         const double value = result.values.at<double>(y, x);
         if (std::isfinite(value) && (!result.depth || value > 0)) {
+          if (use_percentile) {samples.push_back(value);}
           low = std::min(low, value);
           high = std::max(high, value);
           result.valid = true;
         }
       }
     }
-    if (result.depth && !settings.automatic) {
+    if (use_percentile && !samples.empty()) {
+      const auto [p_low, p_high] = percentileRange(samples);
+      if (p_low < p_high) {
+        low = p_low;
+        high = p_high;
+      }
+    }
+    if (!settings.automatic) {
       if (!(settings.minimum < settings.maximum)) {
-        result.error = "Invalid depth range";
+        result.error = result.depth ? "Invalid depth range" : "Invalid image range";
         return result;
       }
       low = settings.minimum;
