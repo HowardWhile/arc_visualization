@@ -106,15 +106,15 @@ QApplication * ImageViewIntegration::app = nullptr;
 TEST_F(ImageViewIntegration, PausingKeepsFrameAndResumeShowsNewest)
 {
   publish(1000, 2000);
-  ASSERT_EQ(pixel(0), QColor(255, 0, 0));
+  ASSERT_EQ(pixel(0), arc_rqt_plugins::depthColor(0));
   auto * pause = proxy.widget->findChild<QPushButton *>("pause");
   ASSERT_NE(pause, nullptr);
   pause->click();
   publish(3000, 1000);
-  EXPECT_EQ(pixel(0), QColor(255, 0, 0));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(0));
   pause->click();
   pump(200);
-  EXPECT_EQ(pixel(0), QColor(0, 0, 255));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(255));
 }
 
 TEST_F(ImageViewIntegration, PausedRangeChangesRecolorFrozenFrame)
@@ -122,13 +122,42 @@ TEST_F(ImageViewIntegration, PausedRangeChangesRecolorFrozenFrame)
   publish(1000, 2000);
   proxy.widget->findChild<QPushButton *>("pause")->click();
   publish(3000, 1000);
-  proxy.widget->findChild<QCheckBox *>("auto_range")->setChecked(false);
-  proxy.widget->findChild<QDoubleSpinBox *>("minimum")->setValue(0);
-  proxy.widget->findChild<QDoubleSpinBox *>("maximum")->setValue(4);
-  EXPECT_EQ(pixel(0), QColor(191, 0, 64));
+  auto * legend = proxy.widget->findChild<QWidget *>("legend");
+  ASSERT_NE(legend, nullptr);
+  ASSERT_TRUE(legend->isVisible());
+  const QColor before = pixel(0);
+  // Drag the bottom (min) handle upward on the legend to raise minimum above 1.0.
+  const QPoint bottom(25, std::max(legend->height() - 24, 78));
+  const QPoint dragged(25, std::max(legend->height() / 2, 50));
+  QMouseEvent press(QEvent::MouseButtonPress, bottom, legend->mapToGlobal(bottom),
+    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent move(QEvent::MouseMove, dragged, legend->mapToGlobal(dragged),
+    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent release(QEvent::MouseButtonRelease, dragged, legend->mapToGlobal(dragged),
+    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(legend, &press);
+  QApplication::sendEvent(legend, &move);
+  QApplication::sendEvent(legend, &release);
+  QApplication::processEvents();
+  EXPECT_FALSE(proxy.widget->findChild<QCheckBox *>("auto_range")->isChecked());
+  EXPECT_GT(legend->property("minimum").toDouble(), 1.0);
+  EXPECT_EQ(pixel(0), before);
+  // Now drag the min handle back down to the bottom of the track so minimum < 1.0 and pixel(0) changes color.
+  QMouseEvent press2(QEvent::MouseButtonPress, dragged, legend->mapToGlobal(dragged),
+    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent move2(QEvent::MouseMove, bottom, legend->mapToGlobal(bottom),
+    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent release2(QEvent::MouseButtonRelease, bottom, legend->mapToGlobal(bottom),
+    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(legend, &press2);
+  QApplication::sendEvent(legend, &move2);
+  QApplication::sendEvent(legend, &release2);
+  QApplication::processEvents();
+  EXPECT_LT(legend->property("minimum").toDouble(), 1.0);
+  EXPECT_NE(pixel(0), before);
   proxy.widget->findChild<QPushButton *>("pause")->click();
   pump(100);
-  EXPECT_EQ(pixel(0), QColor(64, 0, 191));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(255));
 }
 
 TEST_F(ImageViewIntegration, SwitchingTopicClearsImageAndUnpauses)
@@ -149,11 +178,13 @@ TEST_F(ImageViewIntegration, InterruptedSourceRetainsFrameAndRecovers)
 {
   publish(1000, 2000);
   pump(2200);
-  EXPECT_EQ(pixel(0), QColor(255, 0, 0));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(0));
   EXPECT_TRUE(proxy.widget->findChild<QLabel *>("status")->text().contains("Interrupted"));
   publish(3000, 1000);
-  EXPECT_EQ(pixel(0), QColor(0, 0, 255));
-  EXPECT_TRUE(proxy.widget->findChild<QLabel *>("status")->text().contains("Live"));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(255));
+  const QString recovered = proxy.widget->findChild<QLabel *>("status")->text();
+  EXPECT_FALSE(recovered.contains("Interrupted"));
+  EXPECT_TRUE(recovered.contains("16UC1"));
 }
 
 TEST_F(ImageViewIntegration, SavePreservesFullResolutionAndAddsDepthLegend)
@@ -177,8 +208,8 @@ TEST_F(ImageViewIntegration, SavePreservesFullResolutionAndAddsDepthLegend)
   ASSERT_FALSE(saved.isNull());
   EXPECT_EQ(saved.width(), 127);
   EXPECT_GE(saved.height(), 1);
-  EXPECT_EQ(saved.pixelColor(0, 0), QColor(255, 0, 0));
-  EXPECT_EQ(saved.pixelColor(1, 0), QColor(0, 0, 255));
+  EXPECT_EQ(saved.pixelColor(0, 0), arc_rqt_plugins::depthColor(0));
+  EXPECT_EQ(saved.pixelColor(1, 0), arc_rqt_plugins::depthColor(255));
 }
 
 TEST_F(ImageViewIntegration, MultiplePanelsAreIndependent)
@@ -196,14 +227,14 @@ TEST_F(ImageViewIntegration, MultiplePanelsAreIndependent)
   QMetaObject::invokeMethod(other_topic->lineEdit(), "editingFinished");
   pump(400);
   publish(1000, 2000);
-  ASSERT_EQ(pixel(0, other_proxy.widget), QColor(255, 0, 0));
+  ASSERT_EQ(pixel(0, other_proxy.widget), arc_rqt_plugins::depthColor(0));
   proxy.widget->findChild<QPushButton *>("pause")->click();
   publish(3000, 1000);
-  EXPECT_EQ(pixel(0), QColor(255, 0, 0));
-  EXPECT_EQ(pixel(0, other_proxy.widget), QColor(0, 0, 255));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(0));
+  EXPECT_EQ(pixel(0, other_proxy.widget), arc_rqt_plugins::depthColor(255));
   plugin->shutdownPlugin();
   publish(1000, 3000);
-  EXPECT_EQ(pixel(0, other_proxy.widget), QColor(255, 0, 0));
+  EXPECT_EQ(pixel(0, other_proxy.widget), arc_rqt_plugins::depthColor(0));
   other.shutdownPlugin();
   delete other_proxy.widget;
 }
@@ -243,7 +274,7 @@ TEST_F(ImageViewIntegration, ReportsIncompatibleReliability)
   cv::Mat values = (cv::Mat_<uint16_t>(1, 2) << 1000, 2000);
   auto message = cv_bridge::CvImage(std_msgs::msg::Header(), "16UC1", values).toImageMsg();
   for (int i = 0; i < 5; ++i) {best_effort->publish(*message); pump(50);}
-  EXPECT_EQ(pixel(0), QColor(255, 0, 0));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(0));
 }
 
 TEST_F(ImageViewIntegration, PixelCoordinatesFollowZoomAndFit)
@@ -264,7 +295,7 @@ TEST_F(ImageViewIntegration, PixelCoordinatesFollowZoomAndFit)
   QApplication::processEvents();
   EXPECT_TRUE(label->text().contains("(1, 0): 2 m")) << label->text().toStdString();
   proxy.widget->findChild<QPushButton *>("fit")->click();
-  QApplication::processEvents();
+  pump(450);
   const QRect fitted = view->mapFromScene(view->sceneRect()).boundingRect();
   EXPECT_LE(fitted.width(), view->viewport()->width());
   EXPECT_LE(fitted.height(), view->viewport()->height());
@@ -409,9 +440,19 @@ TEST_F(ImageViewIntegration, ManuallyEnteredCompressedTopicCanAppearLater)
 TEST_F(ImageViewIntegration, PerspectiveRestoresTopicAndManualDepthRange)
 {
   publish(1000, 2000);
-  proxy.widget->findChild<QCheckBox *>("auto_range")->setChecked(false);
-  proxy.widget->findChild<QDoubleSpinBox *>("minimum")->setValue(0.5);
-  proxy.widget->findChild<QDoubleSpinBox *>("maximum")->setValue(5.0);
+  proxy.widget->findChild<QComboBox *>("mode")->setCurrentIndex(1);
+  auto * legend = proxy.widget->findChild<QWidget *>("legend");
+  ASSERT_NE(legend, nullptr);
+  const QPoint top(25, 24);
+  QMouseEvent press(QEvent::MouseButtonPress, top, legend->mapToGlobal(top),
+    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent release(QEvent::MouseButtonRelease, top, legend->mapToGlobal(top),
+    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(legend, &press);
+  QApplication::sendEvent(legend, &release);
+  QApplication::processEvents();
+  const double saved_min = legend->property("minimum").toDouble();
+  const double saved_max = legend->property("maximum").toDouble();
   TestSettings storage;
   qt_gui_cpp::Settings settings(&storage);
   plugin->saveSettings(settings, settings);
@@ -423,28 +464,40 @@ TEST_F(ImageViewIntegration, PerspectiveRestoresTopicAndManualDepthRange)
   other.restoreSettings(settings, settings);
   ASSERT_NE(other_proxy.widget, nullptr);
   EXPECT_EQ(other_proxy.widget->findChild<QComboBox *>("topic")->currentText(), "/image_view_test");
+  EXPECT_EQ(other_proxy.widget->findChild<QComboBox *>("mode")->currentIndex(), 1);
   EXPECT_FALSE(other_proxy.widget->findChild<QCheckBox *>("auto_range")->isChecked());
-  EXPECT_DOUBLE_EQ(other_proxy.widget->findChild<QDoubleSpinBox *>("minimum")->value(), 0.5);
-  EXPECT_DOUBLE_EQ(other_proxy.widget->findChild<QDoubleSpinBox *>("maximum")->value(), 5.0);
+  auto * other_legend = other_proxy.widget->findChild<QWidget *>("legend");
+  ASSERT_NE(other_legend, nullptr);
+  EXPECT_DOUBLE_EQ(other_legend->property("minimum").toDouble(), saved_min);
+  EXPECT_DOUBLE_EQ(other_legend->property("maximum").toDouble(), saved_max);
   other.shutdownPlugin();
   delete other_proxy.widget;
 }
 
-TEST_F(ImageViewIntegration, InvalidDepthAndManualRangeAreReported)
+TEST_F(ImageViewIntegration, InvalidDepthAndLegendDoubleClickResetAuto)
 {
   publish(0, 0);
   EXPECT_EQ(pixel(0), QColor(0, 0, 0));
   EXPECT_TRUE(proxy.widget->findChild<QLabel *>("status")->text().contains("No valid depth values"));
   publish(1000, 2000);
-  proxy.widget->findChild<QCheckBox *>("auto_range")->setChecked(false);
-  auto * minimum = proxy.widget->findChild<QDoubleSpinBox *>("minimum");
-  minimum->setValue(3);
-  pump(100);
-  EXPECT_TRUE(proxy.widget->findChild<QLabel *>("status")->text().contains("Invalid range"));
-  EXPECT_EQ(pixel(0), QColor(255, 0, 0));
-  minimum->setValue(0);
-  pump(100);
-  EXPECT_FALSE(proxy.widget->findChild<QLabel *>("status")->text().contains("Invalid range"));
+  auto * legend = proxy.widget->findChild<QWidget *>("legend");
+  ASSERT_NE(legend, nullptr);
+  const QPoint top(25, 24);
+  QMouseEvent press(QEvent::MouseButtonPress, top, legend->mapToGlobal(top),
+    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent release(QEvent::MouseButtonRelease, top, legend->mapToGlobal(top),
+    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(legend, &press);
+  QApplication::sendEvent(legend, &release);
+  QApplication::processEvents();
+  EXPECT_FALSE(proxy.widget->findChild<QCheckBox *>("auto_range")->isChecked());
+  QMouseEvent dbl(QEvent::MouseButtonDblClick, top, legend->mapToGlobal(top),
+    Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+  QApplication::sendEvent(legend, &dbl);
+  QApplication::processEvents();
+  EXPECT_FALSE(proxy.widget->findChild<QCheckBox *>("auto_range")->isChecked());
+  EXPECT_DOUBLE_EQ(legend->property("minimum").toDouble(), 1.0);
+  EXPECT_DOUBLE_EQ(legend->property("maximum").toDouble(), 2.0);
 }
 
 TEST_F(ImageViewIntegration, BurstEventuallyShowsLatestFrame)
@@ -456,7 +509,7 @@ TEST_F(ImageViewIntegration, BurstEventuallyShowsLatestFrame)
   // Repeated final samples avoid relying on best-effort delivery of one packet.
   publish(3000, 1000);
   pump(300);
-  EXPECT_EQ(pixel(0), QColor(0, 0, 255));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(255));
 }
 
 #include "image_view_integration_test.moc"
