@@ -56,19 +56,26 @@ public:
     setBackgroundBrush(QColor(30, 32, 36));
     setMouseTracking(true);
     setDragMode(QGraphicsView::ScrollHandDrag);
-    setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+    setTransformationAnchor(QGraphicsView::NoAnchor);
     setMinimumSize(120, 100);
+    zoom_timer_.setInterval(16);
+    connect(&zoom_timer_, &QTimer::timeout, this, [this]() {stepZoom();});
   }
-  void setImage(const QImage & image)
+  void setImage(const QImage & image, const cv::Mat & values = cv::Mat(), bool depth = false)
   {
     const bool changed = item_->pixmap().size() != image.size();
+    image_ = image;
+    values_ = values;
+    depth_ = depth;
     item_->setPixmap(QPixmap::fromImage(image));
     scene_.setSceneRect(item_->boundingRect());
     if (changed) {fitImage();}
     updatePixel();
+    viewport()->update();
   }
   void fitImage()
   {
+    zoom_timer_.stop();
     fit_ = true;
     if (!item_->pixmap().isNull()) {fitInView(item_, Qt::KeepAspectRatio);}
     updatePixel();
@@ -82,12 +89,73 @@ protected:
   }
   void wheelEvent(QWheelEvent * event) override
   {
-    if (item_->pixmap().isNull()) {return;}
+    if (item_->pixmap().isNull() || event->angleDelta().y() == 0) {return;}
+    const double current = transform().m11();
+    if (current <= 0) {return;}
+    const double min_scale = fitScale() * 0.9;
+    const double max_scale = 150.0;
+    const double base = zoom_timer_.isActive() ? target_scale_ : current;
+    const double steps = static_cast<double>(event->angleDelta().y()) / 120.0;
+    target_scale_ = std::clamp(base * std::pow(1.25, steps), min_scale, max_scale);
+    zoom_viewport_pos_ = event->position();
+    zoom_scene_pos_ = mapToScene(zoom_viewport_pos_.toPoint());
+    if (std::abs(target_scale_ - current) / current < 1e-4) {
+      zoom_timer_.stop();
+      event->accept();
+      return;
+    }
     fit_ = false;
-    const double factor = event->angleDelta().y() > 0 ? 1.2 : 1.0 / 1.2;
-    scale(factor, factor);
-    updatePixel();
+    stepZoom();
+    if (std::abs(target_scale_ - transform().m11()) / std::max(transform().m11(), 1e-6) >= 0.002) {
+      zoom_timer_.start();
+    }
     event->accept();
+  }
+  void drawForeground(QPainter * painter, const QRectF & rect) override
+  {
+    const double cell = transform().m11();
+    if (image_.isNull() || values_.empty() || cell < 12.0) {return;}
+    const int x0 = std::max(0, static_cast<int>(std::floor(rect.left())));
+    const int y0 = std::max(0, static_cast<int>(std::floor(rect.top())));
+    const int x1 = std::min(values_.cols - 1, static_cast<int>(std::ceil(rect.right())));
+    const int y1 = std::min(values_.rows - 1, static_cast<int>(std::ceil(rect.bottom())));
+    if (x0 > x1 || y0 > y1) {return;}
+
+    painter->save();
+    painter->resetTransform();
+    painter->setPen(QPen(QColor(128, 128, 128, 96), 1));
+    const QPoint top_left = mapFromScene(QPointF(x0, y0));
+    const QPoint bottom_right = mapFromScene(QPointF(x1 + 1, y1 + 1));
+    for (int x = x0; x <= x1 + 1; ++x) {
+      const int sx = mapFromScene(QPointF(x, y0)).x();
+      painter->drawLine(sx, top_left.y(), sx, bottom_right.y());
+    }
+    for (int y = y0; y <= y1 + 1; ++y) {
+      const int sy = mapFromScene(QPointF(x0, y)).y();
+      painter->drawLine(top_left.x(), sy, bottom_right.x(), sy);
+    }
+
+    const int channels = values_.type() == CV_64F ? 1 : values_.channels();
+    const double min_text_cell = channels >= 4 ? 56.0 : channels >= 3 ? 44.0 : 36.0;
+    if (cell >= min_text_cell) {
+      QFont font = painter->font();
+      const int px = std::clamp(
+        static_cast<int>(std::floor(cell / (static_cast<double>(channels) + 1.5))), 8, 12);
+      font.setPixelSize(px);
+      painter->setFont(font);
+      for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+          const QString text = formatCellValue(x, y, cell);
+          if (text.isEmpty()) {continue;}
+          const int luma = qGray(image_.pixel(x, y));
+          painter->setPen(luma > 135 ? QColor(15, 15, 15) : QColor(245, 245, 245));
+          const QPoint p0 = mapFromScene(QPointF(x, y));
+          const QPoint p1 = mapFromScene(QPointF(x + 1, y + 1));
+          painter->drawText(QRect(p0, p1), Qt::AlignCenter, text);
+        }
+      }
+    }
+    painter->restore();
   }
   void mouseMoveEvent(QMouseEvent * event) override
   {
@@ -103,6 +171,58 @@ protected:
     QGraphicsView::leaveEvent(event);
   }
 private:
+  void stepZoom()
+  {
+    const double current = transform().m11();
+    if (item_->pixmap().isNull() || current <= 0) {zoom_timer_.stop(); return;}
+    const double ratio = target_scale_ / current;
+    double step = ratio;
+    if (std::abs(ratio - 1.0) < 0.002) {
+      zoom_timer_.stop();
+    } else {
+      step = std::pow(ratio, 0.3);
+    }
+    scale(step, step);
+    const double new_scale = transform().m11();
+    if (new_scale > 0) {
+      const QPointF viewport_center(viewport()->width() * 0.5, viewport()->height() * 0.5);
+      centerOn(zoom_scene_pos_ - (zoom_viewport_pos_ - viewport_center) / new_scale);
+    }
+    updatePixel();
+  }
+  double fitScale() const
+  {
+    const QSizeF pix = item_->boundingRect().size();
+    const QSizeF vp = viewport()->size();
+    if (pix.width() <= 0 || pix.height() <= 0 || vp.width() <= 0 || vp.height() <= 0) {
+      return 1.0;
+    }
+    return std::min(vp.width() / pix.width(), vp.height() / pix.height());
+  }
+  QString formatCellValue(int x, int y, double cell) const
+  {
+    if (values_.type() == CV_64F) {
+      const double v = values_.at<double>(y, x);
+      if (depth_) {
+        if (!std::isfinite(v) || v <= 0) {return QStringLiteral("-");}
+        return QString::number(v, 'f', cell >= 56.0 ? 3 : 2);
+      }
+      if (!std::isfinite(v)) {return QStringLiteral("nan");}
+      return QString::number(v, 'g', 5);
+    }
+    if (values_.depth() == CV_8U || values_.depth() == CV_16U) {
+      QStringList lines;
+      const int count = values_.channels();
+      for (int i = 0; i < count; ++i) {
+        const int offset = x * count + i;
+        const unsigned int v = values_.depth() == CV_8U ?
+          values_.ptr<uint8_t>(y)[offset] : values_.ptr<uint16_t>(y)[offset];
+        lines << QString::number(v);
+      }
+      return lines.join('\n');
+    }
+    return {};
+  }
   void updatePixel()
   {
     if (!hovering_ || !pixelChanged) {return;}
@@ -111,6 +231,13 @@ private:
   }
   QGraphicsScene scene_;
   QGraphicsPixmapItem * item_;
+  QTimer zoom_timer_;
+  double target_scale_ = 1.0;
+  QPointF zoom_viewport_pos_;
+  QPointF zoom_scene_pos_;
+  QImage image_;
+  cv::Mat values_;
+  bool depth_ = false;
   bool fit_ = true;
   bool hovering_ = false;
   QPoint mouse_position_;
@@ -123,7 +250,7 @@ static bool hasLegend(const ImageResult & result)
 
 static QColor legendColor(bool depth, int level)
 {
-  return depth ? QColor(255 - level, 0, level) : QColor(level, level, level);
+  return depth ? depthColor(level) : QColor(level, level, level);
 }
 
 static QString legendValueText(const ImageResult & result, double value)
@@ -599,7 +726,7 @@ void ImageView::render()
     minimum_->setSuffix(suffix);
     maximum_->setSuffix(suffix);
   }
-  canvas_->setImage(result_.image);
+  canvas_->setImage(result_.image, result_.values, result_.depth);
   const bool show_legend = hasLegend(result_);
   legend_->setVisible(show_legend);
   if (show_legend) {legend_->setResult(result_);}

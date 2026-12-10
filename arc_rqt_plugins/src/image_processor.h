@@ -27,6 +27,7 @@ struct ImageResult
   double minimum = 0.0;
   double maximum = 0.0;
 };
+QColor depthColor(int level);
 ImageResult process(const sensor_msgs::msg::Image & message, const Settings & settings);
 ImageResult process(const sensor_msgs::msg::CompressedImage & message, const Settings & settings);
 }

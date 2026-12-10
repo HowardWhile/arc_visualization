@@ -1,6 +1,7 @@
 #include "image_processor.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -11,6 +12,7 @@
 #include <compressed_depth_image_transport/codec.hpp>
 #include <compressed_depth_image_transport/compression_common.hpp>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 
 namespace arc_rqt_plugins
 {
@@ -117,6 +119,25 @@ std::pair<double, double> percentileRange(std::vector<double> & samples)
 }
 }
 
+QColor depthColor(int level)
+{
+  static const std::array<QColor, 256> lut = []() {
+    cv::Mat ramp(1, 256, CV_8UC1);
+    for (int i = 0; i < 256; ++i) {
+      ramp.at<uint8_t>(0, i) = static_cast<uint8_t>(255 - i);
+    }
+    cv::Mat mapped;
+    cv::applyColorMap(ramp, mapped, cv::COLORMAP_TURBO);
+    std::array<QColor, 256> colors;
+    for (int i = 0; i < 256; ++i) {
+      const cv::Vec3b bgr = mapped.at<cv::Vec3b>(0, i);
+      colors[static_cast<size_t>(i)] = QColor(bgr[2], bgr[1], bgr[0]);
+    }
+    return colors;
+  }();
+  return lut[static_cast<size_t>(std::clamp(level, 0, 255))];
+}
+
 ImageResult process(const sensor_msgs::msg::CompressedImage & message, const Settings & settings)
 {
   try {
@@ -165,7 +186,7 @@ ImageResult process(const sensor_msgs::msg::Image & message, const Settings & se
     double low = std::numeric_limits<double>::infinity();
     double high = -low;
     std::vector<double> samples;
-    const bool use_percentile = !result.depth && settings.automatic;
+    const bool use_percentile = settings.automatic;
     if (use_percentile) {
       samples.reserve(static_cast<size_t>(raw.rows) * static_cast<size_t>(raw.cols));
     }
@@ -205,7 +226,7 @@ ImageResult process(const sensor_msgs::msg::Image & message, const Settings & se
         if (!std::isfinite(value) || (result.depth && value <= 0)) {continue;}
         const double t = high == low ? 0.5 : std::clamp((value - low) / (high - low), 0.0, 1.0);
         const int v = static_cast<int>(std::lround(t * 255));
-        result.image.setPixelColor(x, y, result.depth ? QColor(255 - v, 0, v) : QColor(v, v, v));
+        result.image.setPixelColor(x, y, result.depth ? depthColor(v) : QColor(v, v, v));
       }
     }
   } catch (const std::exception & e) {

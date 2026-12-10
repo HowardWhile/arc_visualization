@@ -17,8 +17,8 @@ TEST(ImageProcessor, DepthRangeAndInvalidValues)
   EXPECT_DOUBLE_EQ(result.minimum, 1.0);
   EXPECT_DOUBLE_EQ(result.maximum, 3.0);
   EXPECT_EQ(result.image.pixelColor(0, 0), QColor(0, 0, 0));
-  EXPECT_EQ(result.image.pixelColor(1, 0), QColor(255, 0, 0));
-  EXPECT_EQ(result.image.pixelColor(3, 0), QColor(0, 0, 255));
+  EXPECT_EQ(result.image.pixelColor(1, 0), arc_rqt_plugins::depthColor(0));
+  EXPECT_EQ(result.image.pixelColor(3, 0), arc_rqt_plugins::depthColor(255));
   EXPECT_EQ(result.image.pixelColor(4, 0), QColor(0, 0, 0));
   EXPECT_TRUE(std::isnan(result.values.at<double>(0, 4)));
 
@@ -50,7 +50,7 @@ TEST(ImageProcessor, InvalidAndConstantDepth)
   EXPECT_DOUBLE_EQ(result.minimum, 2.0);
   EXPECT_DOUBLE_EQ(result.maximum, 2.0);
   EXPECT_EQ(result.image.pixelColor(0, 0), QColor(0, 0, 0));
-  EXPECT_EQ(result.image.pixelColor(1, 0), QColor(127, 0, 128));
+  EXPECT_EQ(result.image.pixelColor(1, 0), arc_rqt_plugins::depthColor(128));
   values.setTo(0);
   raw = cv_bridge::CvImage(std_msgs::msg::Header(), "32FC1", values).toImageMsg();
   result = arc_rqt_plugins::process(*raw, {});
@@ -69,8 +69,8 @@ TEST(ImageProcessor, ManualRangeClampsAndImageModePreservesNegativeValues)
   auto result = arc_rqt_plugins::process(*raw, settings);
   ASSERT_TRUE(result.error.empty());
   EXPECT_EQ(result.image.pixelColor(0, 0), QColor(0, 0, 0));
-  EXPECT_EQ(result.image.pixelColor(2, 0), QColor(255, 0, 0));
-  EXPECT_EQ(result.image.pixelColor(4, 0), QColor(0, 0, 255));
+  EXPECT_EQ(result.image.pixelColor(2, 0), arc_rqt_plugins::depthColor(0));
+  EXPECT_EQ(result.image.pixelColor(4, 0), arc_rqt_plugins::depthColor(255));
   settings.mode = arc_rqt_plugins::Mode::Image;
   result = arc_rqt_plugins::process(*raw, settings);
   EXPECT_EQ(result.image.pixelColor(0, 0), QColor(0, 0, 0));
@@ -94,6 +94,13 @@ TEST(ImageProcessor, ImageModeAutoRangeIgnoresOutliersAndSupportsManualRange)
   EXPECT_LT(result.maximum, 3000.0);
   EXPECT_EQ(result.image.pixelColor(99, 0), QColor(255, 255, 255));
   EXPECT_DOUBLE_EQ(result.values.at<double>(0, 99), 65535.0);
+
+  values.at<uint16_t>(0, 99) = 20000;
+  auto depth_raw = cv_bridge::CvImage(std_msgs::msg::Header(), "16UC1", values).toImageMsg();
+  auto depth_result = arc_rqt_plugins::process(*depth_raw, {});
+  ASSERT_TRUE(depth_result.error.empty()) << depth_result.error;
+  EXPECT_LT(depth_result.maximum, 3.0);
+  EXPECT_EQ(depth_result.image.pixelColor(99, 0), arc_rqt_plugins::depthColor(255));
 
   arc_rqt_plugins::Settings manual_image;
   manual_image.mode = arc_rqt_plugins::Mode::Image;

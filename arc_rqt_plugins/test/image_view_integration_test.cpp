@@ -106,15 +106,15 @@ QApplication * ImageViewIntegration::app = nullptr;
 TEST_F(ImageViewIntegration, PausingKeepsFrameAndResumeShowsNewest)
 {
   publish(1000, 2000);
-  ASSERT_EQ(pixel(0), QColor(255, 0, 0));
+  ASSERT_EQ(pixel(0), arc_rqt_plugins::depthColor(0));
   auto * pause = proxy.widget->findChild<QPushButton *>("pause");
   ASSERT_NE(pause, nullptr);
   pause->click();
   publish(3000, 1000);
-  EXPECT_EQ(pixel(0), QColor(255, 0, 0));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(0));
   pause->click();
   pump(200);
-  EXPECT_EQ(pixel(0), QColor(0, 0, 255));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(255));
 }
 
 TEST_F(ImageViewIntegration, PausedRangeChangesRecolorFrozenFrame)
@@ -125,10 +125,10 @@ TEST_F(ImageViewIntegration, PausedRangeChangesRecolorFrozenFrame)
   proxy.widget->findChild<QCheckBox *>("auto_range")->setChecked(false);
   proxy.widget->findChild<QDoubleSpinBox *>("minimum")->setValue(0);
   proxy.widget->findChild<QDoubleSpinBox *>("maximum")->setValue(4);
-  EXPECT_EQ(pixel(0), QColor(191, 0, 64));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(64));
   proxy.widget->findChild<QPushButton *>("pause")->click();
   pump(100);
-  EXPECT_EQ(pixel(0), QColor(64, 0, 191));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(191));
 }
 
 TEST_F(ImageViewIntegration, SwitchingTopicClearsImageAndUnpauses)
@@ -149,10 +149,10 @@ TEST_F(ImageViewIntegration, InterruptedSourceRetainsFrameAndRecovers)
 {
   publish(1000, 2000);
   pump(2200);
-  EXPECT_EQ(pixel(0), QColor(255, 0, 0));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(0));
   EXPECT_TRUE(proxy.widget->findChild<QLabel *>("status")->text().contains("Interrupted"));
   publish(3000, 1000);
-  EXPECT_EQ(pixel(0), QColor(0, 0, 255));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(255));
   EXPECT_TRUE(proxy.widget->findChild<QLabel *>("status")->text().contains("Live"));
 }
 
@@ -177,8 +177,8 @@ TEST_F(ImageViewIntegration, SavePreservesFullResolutionAndAddsDepthLegend)
   ASSERT_FALSE(saved.isNull());
   EXPECT_EQ(saved.width(), 127);
   EXPECT_GE(saved.height(), 1);
-  EXPECT_EQ(saved.pixelColor(0, 0), QColor(255, 0, 0));
-  EXPECT_EQ(saved.pixelColor(1, 0), QColor(0, 0, 255));
+  EXPECT_EQ(saved.pixelColor(0, 0), arc_rqt_plugins::depthColor(0));
+  EXPECT_EQ(saved.pixelColor(1, 0), arc_rqt_plugins::depthColor(255));
 }
 
 TEST_F(ImageViewIntegration, MultiplePanelsAreIndependent)
@@ -196,14 +196,14 @@ TEST_F(ImageViewIntegration, MultiplePanelsAreIndependent)
   QMetaObject::invokeMethod(other_topic->lineEdit(), "editingFinished");
   pump(400);
   publish(1000, 2000);
-  ASSERT_EQ(pixel(0, other_proxy.widget), QColor(255, 0, 0));
+  ASSERT_EQ(pixel(0, other_proxy.widget), arc_rqt_plugins::depthColor(0));
   proxy.widget->findChild<QPushButton *>("pause")->click();
   publish(3000, 1000);
-  EXPECT_EQ(pixel(0), QColor(255, 0, 0));
-  EXPECT_EQ(pixel(0, other_proxy.widget), QColor(0, 0, 255));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(0));
+  EXPECT_EQ(pixel(0, other_proxy.widget), arc_rqt_plugins::depthColor(255));
   plugin->shutdownPlugin();
   publish(1000, 3000);
-  EXPECT_EQ(pixel(0, other_proxy.widget), QColor(255, 0, 0));
+  EXPECT_EQ(pixel(0, other_proxy.widget), arc_rqt_plugins::depthColor(0));
   other.shutdownPlugin();
   delete other_proxy.widget;
 }
@@ -243,7 +243,7 @@ TEST_F(ImageViewIntegration, ReportsIncompatibleReliability)
   cv::Mat values = (cv::Mat_<uint16_t>(1, 2) << 1000, 2000);
   auto message = cv_bridge::CvImage(std_msgs::msg::Header(), "16UC1", values).toImageMsg();
   for (int i = 0; i < 5; ++i) {best_effort->publish(*message); pump(50);}
-  EXPECT_EQ(pixel(0), QColor(255, 0, 0));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(0));
 }
 
 TEST_F(ImageViewIntegration, PixelCoordinatesFollowZoomAndFit)
@@ -443,7 +443,7 @@ TEST_F(ImageViewIntegration, InvalidDepthAndManualRangeAreReported)
   minimum->setValue(3);
   pump(100);
   EXPECT_TRUE(proxy.widget->findChild<QLabel *>("status")->text().contains("Invalid range"));
-  EXPECT_EQ(pixel(0), QColor(255, 0, 0));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(0));
   minimum->setValue(0);
   pump(100);
   EXPECT_FALSE(proxy.widget->findChild<QLabel *>("status")->text().contains("Invalid range"));
@@ -458,7 +458,7 @@ TEST_F(ImageViewIntegration, BurstEventuallyShowsLatestFrame)
   // Repeated final samples avoid relying on best-effort delivery of one packet.
   publish(3000, 1000);
   pump(300);
-  EXPECT_EQ(pixel(0), QColor(0, 0, 255));
+  EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(255));
 }
 
 #include "image_view_integration_test.moc"
