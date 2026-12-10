@@ -20,7 +20,7 @@
 #include <QWheelEvent>
 #include <cv_bridge/cv_bridge.hpp>
 #include <opencv2/imgcodecs.hpp>
-#include "image_view.h"
+#include "arc_image_view_node.h"
 
 class TestContext : public QObject
 {
@@ -139,7 +139,7 @@ TEST_F(ImageViewIntegration, PausedRangeChangesRecolorFrozenFrame)
   QApplication::sendEvent(legend, &move);
   QApplication::sendEvent(legend, &release);
   QApplication::processEvents();
-  EXPECT_FALSE(proxy.widget->findChild<QCheckBox *>("auto_range")->isChecked());
+  EXPECT_FALSE(proxy.widget->findChild<QPushButton *>("auto_range")->isChecked());
   EXPECT_GT(legend->property("minimum").toDouble(), 1.0);
   EXPECT_EQ(pixel(0), before);
   // Now drag the min handle back down to the bottom of the track so minimum < 1.0 and pixel(0) changes color.
@@ -319,7 +319,7 @@ TEST_F(ImageViewIntegration, StationaryHoverUpdatesWithFramesWithoutResizingView
   EXPECT_TRUE(label->text().contains("(0, 0): 3 m")) << label->text().toStdString();
   EXPECT_EQ(view->viewport()->size(), before);
   proxy.widget->findChild<QPushButton *>("pause")->click();
-  proxy.widget->findChild<QCheckBox *>("auto_range")->setChecked(false);
+  proxy.widget->findChild<QPushButton *>("auto_range")->setChecked(false);
   EXPECT_TRUE(label->text().contains("(0, 0): 3 m")) << label->text().toStdString();
   EXPECT_EQ(view->viewport()->size(), before);
 }
@@ -440,7 +440,7 @@ TEST_F(ImageViewIntegration, ManuallyEnteredCompressedTopicCanAppearLater)
 TEST_F(ImageViewIntegration, PerspectiveRestoresTopicAndManualDepthRange)
 {
   publish(1000, 2000);
-  proxy.widget->findChild<QComboBox *>("mode")->setCurrentIndex(1);
+  proxy.widget->findChild<QPushButton *>("mode")->click();
   auto * legend = proxy.widget->findChild<QWidget *>("legend");
   ASSERT_NE(legend, nullptr);
   const QPoint top(25, 24);
@@ -464,8 +464,8 @@ TEST_F(ImageViewIntegration, PerspectiveRestoresTopicAndManualDepthRange)
   other.restoreSettings(settings, settings);
   ASSERT_NE(other_proxy.widget, nullptr);
   EXPECT_EQ(other_proxy.widget->findChild<QComboBox *>("topic")->currentText(), "/image_view_test");
-  EXPECT_EQ(other_proxy.widget->findChild<QComboBox *>("mode")->currentIndex(), 1);
-  EXPECT_FALSE(other_proxy.widget->findChild<QCheckBox *>("auto_range")->isChecked());
+  EXPECT_TRUE(other_proxy.widget->findChild<QPushButton *>("mode")->isChecked());
+  EXPECT_FALSE(other_proxy.widget->findChild<QPushButton *>("auto_range")->isChecked());
   auto * other_legend = other_proxy.widget->findChild<QWidget *>("legend");
   ASSERT_NE(other_legend, nullptr);
   EXPECT_DOUBLE_EQ(other_legend->property("minimum").toDouble(), saved_min);
@@ -490,12 +490,12 @@ TEST_F(ImageViewIntegration, InvalidDepthAndLegendDoubleClickResetAuto)
   QApplication::sendEvent(legend, &press);
   QApplication::sendEvent(legend, &release);
   QApplication::processEvents();
-  EXPECT_FALSE(proxy.widget->findChild<QCheckBox *>("auto_range")->isChecked());
+  EXPECT_FALSE(proxy.widget->findChild<QPushButton *>("auto_range")->isChecked());
   QMouseEvent dbl(QEvent::MouseButtonDblClick, top, legend->mapToGlobal(top),
     Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
   QApplication::sendEvent(legend, &dbl);
   QApplication::processEvents();
-  EXPECT_FALSE(proxy.widget->findChild<QCheckBox *>("auto_range")->isChecked());
+  EXPECT_FALSE(proxy.widget->findChild<QPushButton *>("auto_range")->isChecked());
   EXPECT_DOUBLE_EQ(legend->property("minimum").toDouble(), 1.0);
   EXPECT_DOUBLE_EQ(legend->property("maximum").toDouble(), 2.0);
 }

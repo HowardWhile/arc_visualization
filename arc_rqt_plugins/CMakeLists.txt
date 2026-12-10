@@ -19,12 +19,18 @@ find_package(rclcpp REQUIRED)
 find_package(rqt_gui_cpp REQUIRED)
 find_path(COMPRESSED_DEPTH_INCLUDE_DIR compressed_depth_image_transport/codec.hpp HINTS "${compressed_depth_image_transport_DIR}/../../../include" REQUIRED)
 find_library(COMPRESSED_DEPTH_LIBRARY compressed_depth_image_transport HINTS "${compressed_depth_image_transport_DIR}/../../../lib" REQUIRED)
-add_library(image_processor src/image_processor.cpp)
+add_library(image_processor src/lib/image_processor.cpp)
 set_target_properties(image_processor PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(image_processor PUBLIC src ${OpenCV_INCLUDE_DIRS} ${COMPRESSED_DEPTH_INCLUDE_DIR})
+target_include_directories(image_processor PUBLIC src src/lib ${OpenCV_INCLUDE_DIRS} ${COMPRESSED_DEPTH_INCLUDE_DIR})
 target_link_libraries(image_processor Qt5::Gui ${OpenCV_LIBS} ${COMPRESSED_DEPTH_LIBRARY})
 ament_target_dependencies(image_processor cv_bridge sensor_msgs)
-add_library(arc_image_view_plugin SHARED src/image_view.cpp)
+add_library(arc_image_view_plugin SHARED
+  src/arc_image_view_node.cpp
+  src/lib/arc_image_view/benchmark_overlay.cpp
+  src/lib/arc_image_view/frame_pipeline.cpp
+  src/lib/arc_image_view/image_canvas.cpp
+  src/lib/arc_image_view/image_subscriber.cpp
+  src/lib/arc_image_view/legend_widget.cpp)
 target_link_libraries(arc_image_view_plugin image_processor Qt5::Widgets)
 ament_target_dependencies(arc_image_view_plugin pluginlib rclcpp rqt_gui_cpp sensor_msgs)
 pluginlib_export_plugin_description_file(rqt_gui plugin.xml)

@@ -5,9 +5,14 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <string>
+#include <variant>
 
 namespace arc_rqt_plugins
 {
+using ImageMessage = std::variant<
+  sensor_msgs::msg::Image::ConstSharedPtr,
+  sensor_msgs::msg::CompressedImage::ConstSharedPtr>;
+
 enum class Mode { Auto, Image, Depth };
 struct Settings
 {
