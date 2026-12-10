@@ -10,6 +10,14 @@ def hide_empty_status_bar():
             widget.statusBar().hide()
 
 
+def add_arguments(parser):
+    group = parser.add_argument_group('Options for arc_image_view')
+    group.add_argument(
+        '--benchmark',
+        action='store_true',
+        help='overlay min/max/avg display time of the last 100 frames on the canvas')
+
+
 class ArcImageViewMain(Main):
     def create_application(self, argv):
         app = super().create_application(argv)
@@ -18,4 +26,6 @@ class ArcImageViewMain(Main):
         return app
 
 
-sys.exit(ArcImageViewMain().main(standalone='arc_rqt_plugins/arc_image_view'))
+sys.exit(ArcImageViewMain().main(
+    standalone='arc_rqt_plugins/arc_image_view',
+    plugin_argument_provider=add_arguments))

@@ -2,13 +2,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <functional>
+#include <limits>
+#include <numeric>
+#include <sys/resource.h>
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
 #include <QFileDialog>
+#include <QFontDatabase>
 #include <QFrame>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsScene>
@@ -33,6 +38,14 @@
 
 namespace arc_rqt_plugins
 {
+static double cpuSeconds(int who)
+{
+  rusage usage{};
+  if (getrusage(who, &usage) != 0) {return 0.0;}
+  return static_cast<double>(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) +
+    static_cast<double>(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1e-6;
+}
+
 static std::optional<bool> publisherIsCompressed(
   const rclcpp::Node::SharedPtr & node, const std::string & topic, bool current)
 {
@@ -62,6 +75,8 @@ public:
     setMinimumSize(120, 100);
     zoom_timer_.setInterval(16);
     connect(&zoom_timer_, &QTimer::timeout, this, [this]() {stepZoom();});
+    fps_timer_.setInterval(1000);
+    connect(&fps_timer_, &QTimer::timeout, this, [this]() {updateBenchmarkFps();});
   }
   void setImage(const QImage & image, const cv::Mat & values = cv::Mat(), bool depth = false)
   {
@@ -75,10 +90,11 @@ public:
     updatePixel();
     viewport()->update();
   }
+  bool isFitted() const {return fit_;}
   void fitImage(bool animate = false)
   {
     zoom_timer_.stop();
-    fit_ = true;
+    setFitState(true);
     if (item_->pixmap().isNull()) {updatePixel(); return;}
     if (!animate) {
       fitInView(item_, Qt::KeepAspectRatio);
@@ -100,8 +116,95 @@ public:
       zoom_timer_.start();
     }
   }
+  void actualSize(bool animate = false)
+  {
+    zoom_timer_.stop();
+    setFitState(false);
+    if (item_->pixmap().isNull()) {updatePixel(); return;}
+    if (!animate) {
+      resetTransform();
+      centerOn(item_->boundingRect().center());
+      updatePixel();
+      return;
+    }
+    const double current = transform().m11();
+    if (current <= 0) {
+      resetTransform();
+      centerOn(item_->boundingRect().center());
+      updatePixel();
+      return;
+    }
+    zoom_mode_ = ZoomMode::Fit;
+    target_scale_ = 1.0;
+    target_center_ = item_->boundingRect().center();
+    stepZoom();
+    if (zoom_mode_ == ZoomMode::Fit) {
+      zoom_timer_.start();
+    }
+  }
+  void setBenchmarkEnabled(bool enabled)
+  {
+    benchmark_enabled_ = enabled;
+    resetBenchmark();
+  }
+  void resetBenchmark()
+  {
+    benchmark_armed_ = false;
+    pending_render_ms_ = 0.0;
+    benchmark_samples_.clear();
+    benchmark_min_ms_ = 0.0;
+    benchmark_max_ms_ = 0.0;
+    benchmark_avg_ms_ = 0.0;
+    fps_frame_count_ = 0;
+    benchmark_fps_ = 0.0;
+    benchmark_cpu_pct_ = 0.0;
+    benchmark_ui_cpu_pct_ = 0.0;
+    benchmark_work_cpu_pct_ = 0.0;
+    benchmark_ros_cpu_pct_ = 0.0;
+    fps_window_start_ = std::chrono::steady_clock::now();
+    last_proc_cpu_s_ = cpuSeconds(RUSAGE_SELF);
+#ifdef RUSAGE_THREAD
+    last_ui_cpu_s_ = cpuSeconds(RUSAGE_THREAD);
+#endif
+    last_work_cpu_s_ = workerCpuSeconds ? workerCpuSeconds() : 0.0;
+    if (benchmark_enabled_) {
+      fps_timer_.start();
+    } else {
+      fps_timer_.stop();
+    }
+    updateBenchmarkProperties();
+    if (benchmark_enabled_) {viewport()->update();}
+  }
+  bool needsBenchmarkSample() const
+  {
+    return benchmark_enabled_;
+  }
+  void armBenchmark(double render_ms)
+  {
+    if (!benchmark_enabled_) {return;}
+    pending_render_ms_ = render_ms;
+    benchmark_armed_ = true;
+  }
   std::function<void(int, int)> pixelChanged;
+  std::function<void(bool)> fitStateChanged;
+  std::function<double()> workerCpuSeconds;
 protected:
+  void paintEvent(QPaintEvent * event) override
+  {
+    if (!benchmark_enabled_) {
+      QGraphicsView::paintEvent(event);
+      return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    QGraphicsView::paintEvent(event);
+    if (benchmark_armed_) {
+      const double paint_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      benchmark_armed_ = false;
+      recordBenchmarkSample(pending_render_ms_ + paint_ms);
+    }
+    drawBenchmarkOverlay();
+  }
   void resizeEvent(QResizeEvent * event) override
   {
     QGraphicsView::resizeEvent(event);
@@ -125,7 +228,7 @@ protected:
       event->accept();
       return;
     }
-    fit_ = false;
+    setFitState(false);
     stepZoom();
     if (std::abs(target_scale_ - transform().m11()) / std::max(transform().m11(), 1e-6) >= 0.002) {
       zoom_timer_.start();
@@ -182,7 +285,7 @@ protected:
   {
     if (event->button() == Qt::LeftButton && zoom_timer_.isActive() && zoom_mode_ == ZoomMode::Fit) {
       zoom_timer_.stop();
-      fit_ = false;
+      setFitState(false);
     }
     QGraphicsView::mousePressEvent(event);
   }
@@ -220,7 +323,12 @@ private:
       const QPointF center_delta = target_center_ - cur_center;
       const double center_dist_px = std::hypot(center_delta.x(), center_delta.y()) * current;
       if (std::abs(ratio - 1.0) < 0.002 && center_dist_px < 0.5) {
-        fitInView(item_, Qt::KeepAspectRatio);
+        if (fit_) {
+          fitInView(item_, Qt::KeepAspectRatio);
+        } else {
+          setTransform(QTransform::fromScale(target_scale_, target_scale_));
+          centerOn(target_center_);
+        }
         zoom_timer_.stop();
         zoom_mode_ = ZoomMode::Wheel;
         updatePixel();
@@ -280,15 +388,138 @@ private:
     }
     return {};
   }
+  void setFitState(bool fitted)
+  {
+    if (fit_ == fitted) {return;}
+    fit_ = fitted;
+    if (fitStateChanged) {fitStateChanged(fit_);}
+  }
   void updatePixel()
   {
     if (!hovering_ || !pixelChanged) {return;}
     const QPointF p = item_->mapFromScene(mapToScene(mouse_position_));
     pixelChanged(static_cast<int>(std::floor(p.x())), static_cast<int>(std::floor(p.y())));
   }
+  void recordBenchmarkSample(double total_ms)
+  {
+    ++fps_frame_count_;
+    if (benchmark_samples_.size() >= kBenchmarkWindow) {
+      benchmark_samples_.pop_front();
+    }
+    benchmark_samples_.push_back(total_ms);
+    const auto [min_it, max_it] = std::minmax_element(
+      benchmark_samples_.begin(), benchmark_samples_.end());
+    const double sum = std::accumulate(
+      benchmark_samples_.begin(), benchmark_samples_.end(), 0.0);
+    benchmark_min_ms_ = *min_it;
+    benchmark_max_ms_ = *max_it;
+    benchmark_avg_ms_ = sum / static_cast<double>(benchmark_samples_.size());
+    updateBenchmarkProperties();
+  }
+  void updateBenchmarkFps()
+  {
+    const auto now = std::chrono::steady_clock::now();
+    const double elapsed = std::chrono::duration<double>(now - fps_window_start_).count();
+    const double proc_cpu_s = cpuSeconds(RUSAGE_SELF);
+#ifdef RUSAGE_THREAD
+    const double ui_cpu_s = cpuSeconds(RUSAGE_THREAD);
+#else
+    const double ui_cpu_s = 0.0;
+#endif
+    const double work_cpu_s = workerCpuSeconds ? workerCpuSeconds() : 0.0;
+    if (elapsed > 0.0) {
+      benchmark_fps_ = static_cast<double>(fps_frame_count_) / elapsed;
+      benchmark_cpu_pct_ = std::max(0.0, (proc_cpu_s - last_proc_cpu_s_) / elapsed * 100.0);
+      benchmark_ui_cpu_pct_ = std::max(0.0, (ui_cpu_s - last_ui_cpu_s_) / elapsed * 100.0);
+      benchmark_work_cpu_pct_ = std::max(0.0, (work_cpu_s - last_work_cpu_s_) / elapsed * 100.0);
+      benchmark_ros_cpu_pct_ = std::max(
+        0.0, benchmark_cpu_pct_ - benchmark_ui_cpu_pct_ - benchmark_work_cpu_pct_);
+    } else {
+      benchmark_fps_ = 0.0;
+      benchmark_cpu_pct_ = 0.0;
+      benchmark_ui_cpu_pct_ = 0.0;
+      benchmark_work_cpu_pct_ = 0.0;
+      benchmark_ros_cpu_pct_ = 0.0;
+    }
+    fps_frame_count_ = 0;
+    fps_window_start_ = now;
+    last_proc_cpu_s_ = proc_cpu_s;
+    last_ui_cpu_s_ = ui_cpu_s;
+    last_work_cpu_s_ = work_cpu_s;
+    updateBenchmarkProperties();
+    viewport()->update();
+  }
+  void updateBenchmarkProperties()
+  {
+    setProperty("benchmark_count", static_cast<int>(benchmark_samples_.size()));
+    setProperty("benchmark_fps", benchmark_fps_);
+    setProperty("benchmark_cpu_pct", benchmark_cpu_pct_);
+    setProperty("benchmark_ui_cpu_pct", benchmark_ui_cpu_pct_);
+    setProperty("benchmark_work_cpu_pct", benchmark_work_cpu_pct_);
+    setProperty("benchmark_ros_cpu_pct", benchmark_ros_cpu_pct_);
+    setProperty("benchmark_min_ms", benchmark_min_ms_);
+    setProperty("benchmark_max_ms", benchmark_max_ms_);
+    setProperty("benchmark_avg_ms", benchmark_avg_ms_);
+  }
+  void drawBenchmarkOverlay()
+  {
+    QPainter painter(viewport());
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    font.setPixelSize(12);
+    painter.setFont(font);
+
+    QStringList lines;
+    lines << QString("Benchmark (%1/%2)")
+      .arg(static_cast<int>(benchmark_samples_.size()))
+      .arg(static_cast<int>(kBenchmarkWindow));
+    lines << QString("fps     : %1 Hz").arg(benchmark_fps_, 6, 'f', 1);
+    lines << QString("cpu     : %1 % / core").arg(benchmark_cpu_pct_, 6, 'f', 1);
+    lines << QString("  (ui %1% + work %2% + ros %3%)")
+      .arg(benchmark_ui_cpu_pct_, 0, 'f', 1)
+      .arg(benchmark_work_cpu_pct_, 0, 'f', 1)
+      .arg(benchmark_ros_cpu_pct_, 0, 'f', 1);
+    if (benchmark_samples_.empty()) {
+      lines << QStringLiteral("Waiting for frames...");
+    } else {
+      lines << QString("min     : %1 ms").arg(benchmark_min_ms_, 6, 'f', 2);
+      lines << QString("avg     : %1 ms").arg(benchmark_avg_ms_, 6, 'f', 2);
+      lines << QString("max     : %1 ms").arg(benchmark_max_ms_, 6, 'f', 2);
+    }
+
+    const QFontMetrics fm(font);
+    int max_width = 0;
+    for (const QString & line : lines) {
+      max_width = std::max(max_width, fm.horizontalAdvance(line));
+    }
+    const int line_height = fm.height();
+    const int pad_x = 10;
+    const int pad_y = 8;
+    const int margin = 10;
+    const QRect box(
+      margin, margin,
+      max_width + pad_x * 2,
+      line_height * lines.size() + pad_y * 2);
+
+    painter.setPen(QPen(QColor(255, 255, 255, 56), 1));
+    painter.setBrush(QColor(18, 20, 24, 204));
+    painter.drawRoundedRect(box, 6, 6);
+
+    painter.setPen(QColor(240, 244, 248));
+    for (int i = 0; i < lines.size(); ++i) {
+      const QRect row(
+        box.left() + pad_x,
+        box.top() + pad_y + i * line_height,
+        max_width,
+        line_height);
+      painter.drawText(row, Qt::AlignLeft | Qt::AlignVCenter, lines[i]);
+    }
+  }
+  static constexpr size_t kBenchmarkWindow = 100;
   QGraphicsScene scene_;
   QGraphicsPixmapItem * item_;
   QTimer zoom_timer_;
+  QTimer fps_timer_;
   ZoomMode zoom_mode_ = ZoomMode::Wheel;
   double target_scale_ = 1.0;
   QPointF target_center_;
@@ -299,6 +530,23 @@ private:
   bool depth_ = false;
   bool fit_ = true;
   bool hovering_ = false;
+  bool benchmark_enabled_ = false;
+  bool benchmark_armed_ = false;
+  double pending_render_ms_ = 0.0;
+  std::deque<double> benchmark_samples_;
+  int fps_frame_count_ = 0;
+  std::chrono::steady_clock::time_point fps_window_start_{};
+  double last_proc_cpu_s_ = 0.0;
+  double last_ui_cpu_s_ = 0.0;
+  double last_work_cpu_s_ = 0.0;
+  double benchmark_fps_ = 0.0;
+  double benchmark_cpu_pct_ = 0.0;
+  double benchmark_ui_cpu_pct_ = 0.0;
+  double benchmark_work_cpu_pct_ = 0.0;
+  double benchmark_ros_cpu_pct_ = 0.0;
+  double benchmark_min_ms_ = 0.0;
+  double benchmark_max_ms_ = 0.0;
+  double benchmark_avg_ms_ = 0.0;
   QPoint mouse_position_;
 };
 
@@ -679,7 +927,30 @@ static QString formatBandwidth(double bytes_per_sec)
   return QString("%1 KB/s").arg(bytes_per_sec / 1024.0, 0, 'f', 1);
 }
 
+static ImageResult processFrame(
+  const std::variant<sensor_msgs::msg::Image::ConstSharedPtr,
+    sensor_msgs::msg::CompressedImage::ConstSharedPtr> & message,
+  const Settings & settings,
+  int rotation)
+{
+  ImageResult result = std::visit(
+    [&settings](const auto & msg) {return process(*msg, settings);}, message);
+  if (rotation != 0 && !result.image.isNull()) {
+    result.image = result.image.transformed(QTransform().rotate(rotation));
+    if (!result.values.empty()) {
+      cv::Mat rotated;
+      const int code = rotation == 90 ? cv::ROTATE_90_CLOCKWISE :
+        rotation == 180 ? cv::ROTATE_180 : cv::ROTATE_90_COUNTERCLOCKWISE;
+      cv::rotate(result.values, rotated, code);
+      result.values = std::move(rotated);
+    }
+  }
+  return result;
+}
+
 ImageView::ImageView() {setObjectName("arc_image_view");}
+
+ImageView::~ImageView() {shutdownPlugin();}
 
 void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
 {
@@ -694,7 +965,8 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     "#status_bar QPushButton#pause:hover { background-color: palette(midlight); }"
     "#status_bar QPushButton#pause:checked { background-color: palette(mid); }"
     "#toolbar QPushButton { padding: 3px 8px; }"
-    "#toolbar QPushButton[iconOnly=\"true\"] { padding: 3px 6px; }");
+    "#toolbar QPushButton[iconOnly=\"true\"] { padding: 3px 6px; }"
+    "#settings_panel QPushButton { padding: 2px 8px; }");
 
   auto makeSeparator = [](QWidget * parent) {
     auto * sep = new QFrame(parent);
@@ -732,14 +1004,20 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   auto * fit = new QPushButton(toolbar);
   fit->setObjectName("fit");
   fit->setProperty("iconOnly", true);
-  fit->setIcon(QIcon::fromTheme("zoom-fit-best", widget_->style()->standardIcon(QStyle::SP_TitleBarMaxButton)));
-  fit->setToolTip("Fit full image to view (Middle-button double-click)");
-  auto * rotate = new QPushButton(toolbar);
-  rotate->setObjectName("rotate");
-  rotate->setProperty("iconOnly", true);
-  rotate->setIcon(QIcon::fromTheme(
-    "object-rotate-right", widget_->style()->standardIcon(QStyle::SP_BrowserReload)));
-  rotate->setToolTip("Rotate 90° clockwise (0°)");
+  auto updateFitButton = [this, fit](bool fitted) {
+    if (fitted) {
+      const QIcon icon = QIcon::fromTheme("zoom-original");
+      fit->setIcon(icon);
+      fit->setText(icon.isNull() ? QStringLiteral("1:1") : QString());
+      fit->setToolTip("Actual size (1:1 pixels) — click to toggle Fit / 1:1");
+    } else {
+      fit->setIcon(QIcon::fromTheme(
+        "zoom-fit-best", widget_->style()->standardIcon(QStyle::SP_TitleBarMaxButton)));
+      fit->setText(QString());
+      fit->setToolTip("Fit full image to view — click to toggle Fit / 1:1 (Middle-button double-click)");
+    }
+  };
+  updateFitButton(true);
   auto * save = new QPushButton(toolbar);
   save->setObjectName("save");
   save->setProperty("iconOnly", true);
@@ -757,13 +1035,12 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   controls->addWidget(refresh);
   controls->addWidget(makeSeparator(toolbar));
   controls->addWidget(fit);
-  controls->addWidget(rotate);
   controls->addWidget(save);
   controls->addWidget(makeSeparator(toolbar));
   controls->addWidget(settings_toggle_);
   layout->addWidget(toolbar);
 
-  // Collapsible settings bar (QoS, Interpretation, Depth range)
+  // Collapsible settings bar (QoS, Rotation, Interpretation, Depth range)
   settings_panel_ = new QFrame(widget_);
   settings_panel_->setObjectName("settings_panel");
   auto * ranges = new QHBoxLayout(settings_panel_);
@@ -772,6 +1049,11 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   qos_ = new QComboBox(settings_panel_);
   qos_->setObjectName("qos");
   qos_->addItems({"Best Effort", "Reliable"});
+  auto * rotate = new QPushButton("0°", settings_panel_);
+  rotate->setObjectName("rotate");
+  rotate->setIcon(QIcon::fromTheme(
+    "object-rotate-right", widget_->style()->standardIcon(QStyle::SP_BrowserReload)));
+  rotate->setToolTip("Rotate 90° clockwise (0°)");
   mode_ = new QComboBox(settings_panel_);
   mode_->setObjectName("mode");
   mode_->addItems({"Auto", "Image", "Depth"});
@@ -786,6 +1068,8 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   };
   ranges->addWidget(makeSettingLabel("QoS", settings_panel_));
   ranges->addWidget(qos_);
+  ranges->addWidget(makeSeparator(settings_panel_));
+  ranges->addWidget(rotate);
   numeric_controls_ = new QWidget(settings_panel_);
   auto * numeric_layout = new QHBoxLayout(numeric_controls_);
   numeric_layout->setContentsMargins(0, 0, 0, 0);
@@ -805,6 +1089,8 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   image_layout->setSpacing(0);
   canvas_ = new ImageCanvas(widget_);
   canvas_->setObjectName("canvas");
+  benchmark_enabled_ = context.argv().contains("--benchmark");
+  canvas_->setBenchmarkEnabled(benchmark_enabled_);
   legend_ = new LegendWidget(widget_);
   legend_->setObjectName("legend");
   legend_->hide();
@@ -848,6 +1134,11 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   layout->addWidget(status_bar);
   context.addWidget(widget_);
   reception_ = std::make_shared<Reception>();
+  pipeline_ = std::make_shared<Pipeline>();
+  canvas_->workerCpuSeconds = [pipeline = pipeline_]() {
+    return pipeline->worker_cpu_s.load(std::memory_order_relaxed);
+  };
+  worker_ = std::thread([this, pipeline = pipeline_]() {workerLoop(pipeline);});
 
   connect(settings_toggle_, &QPushButton::toggled, this, [this](bool checked) {
     settings_panel_->setVisible(checked);
@@ -862,12 +1153,21 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   });
   connect(qos_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {subscribe();});
   connect(pause_, &QPushButton::toggled, this, [this](bool checked) {setPaused(checked);});
-  connect(fit, &QPushButton::clicked, this, [this]() {canvas_->fitImage(true);});
+  connect(fit, &QPushButton::clicked, this, [this]() {
+    if (canvas_->isFitted()) {
+      canvas_->actualSize(true);
+    } else {
+      canvas_->fitImage(true);
+    }
+  });
+  canvas_->fitStateChanged = updateFitButton;
   connect(rotate, &QPushButton::clicked, this, [this, rotate]() {
     rotation_ = (rotation_ + 90) % 360;
+    rotate->setText(QString("%1°").arg(rotation_));
     rotate->setToolTip(QString("Rotate 90° clockwise (%1°)").arg(rotation_));
+    syncPipelineSettings();
     render();
-    tick();
+    updateStatus();
   });
   connect(save, &QPushButton::clicked, this, [this]() {saveImage();});
   connect(mode_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
@@ -890,6 +1190,7 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
         }
       }
     }
+    syncPipelineSettings();
     render();
   });
   connect(automatic_, &QCheckBox::toggled, this, [this](bool checked) {
@@ -905,6 +1206,7 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     }
     settings_.automatic = checked;
     if (checked) {legend_->resetTrack();}
+    syncPipelineSettings();
     render();
   });
   legend_->rangeChanged = [this](double low, double high) {
@@ -916,6 +1218,7 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
       const QSignalBlocker blocker(automatic_);
       automatic_->setChecked(false);
     }
+    syncPipelineSettings();
     render();
   };
   legend_->resetRange = [this]() {
@@ -929,12 +1232,13 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     settings_.minimum = low;
     settings_.maximum = high;
     manual_initialized_ = true;
+    syncPipelineSettings();
     render();
   };
   canvas_->pixelChanged = [this](int x, int y) {showPixel(x, y);};
   timer_ = new QTimer(widget_);
   connect(timer_, &QTimer::timeout, this, [this]() {tick();});
-  timer_->start(50);
+  timer_->start(200);
   refreshTopics();
 }
 
@@ -959,6 +1263,7 @@ void ImageView::changeTopic()
   topic_name_ = selected;
   updateTopicTooltip(topic_, topic_name_);
   displayed_.reset(); result_ = ImageResult{};
+  canvas_->resetBenchmark();
   canvas_->setImage(QImage()); legend_->resetTrack(); legend_->hide(); pixel_->clear();
   numeric_controls_->setVisible(true);
   {
@@ -966,9 +1271,11 @@ void ImageView::changeTopic()
     pause_->setChecked(false);
   }
   paused_ = false;
+  has_displayed_status_ = false;
   updatePauseButton(pause_, false);
   mode_->setCurrentIndex(0);
   settings_.mode = Mode::Auto;
+  syncPipelineSettings();
   subscribe();
 }
 
@@ -977,6 +1284,17 @@ void ImageView::subscribe()
   raw_sub_.reset(); compressed_sub_.reset();
   reception_ = std::make_shared<Reception>();
   subscription_error_.clear();
+  has_displayed_status_ = false;
+  uint64_t sub_generation = 0;
+  if (pipeline_) {
+    std::lock_guard<std::mutex> lock(pipeline_->mutex);
+    sub_generation = ++pipeline_->generation;
+    pipeline_->paused = paused_;
+    pipeline_->settings = settings_;
+    pipeline_->rotation = rotation_;
+    pipeline_->job.reset();
+    pipeline_->ready.reset();
+  }
   if (topic_name_.isEmpty()) {status_->setText("Select an image topic"); return;}
   try {
     resolved_topic_ = node_->get_node_topics_interface()->resolve_topic_name(topic_name_.toStdString());
@@ -993,24 +1311,38 @@ void ImageView::subscribe()
   }
   subscribed_compressed_ = *publisher_type;
   auto state = reception_;
+  auto pipeline = pipeline_;
   rclcpp::SubscriptionOptions options;
   options.event_callbacks.incompatible_qos_callback = [state](rclcpp::QOSRequestedIncompatibleQoSInfo &) {
     std::lock_guard<std::mutex> lock(state->mutex); state->qos_error = true;
   };
-  auto receive = [state](auto message) {
+  auto receive = [state, pipeline, sub_generation](auto message) {
     const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(state->mutex);
-    if (state->last_received.time_since_epoch().count() != 0) {
-      const double interval = std::chrono::duration<double>(now - state->last_received).count();
-      if (interval > 0) {
-        const double rate = static_cast<double>(message->data.size()) / interval;
-        state->hz = state->hz == 0 ? 1.0 / interval : 0.8 * state->hz + 0.2 / interval;
-        state->bytes_per_sec = state->bytes_per_sec == 0 ? rate : 0.8 * state->bytes_per_sec + 0.2 * rate;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      if (state->last_received.time_since_epoch().count() != 0) {
+        const double interval = std::chrono::duration<double>(now - state->last_received).count();
+        if (interval > 0) {
+          const double rate = static_cast<double>(message->data.size()) / interval;
+          state->hz = state->hz == 0 ? 1.0 / interval : 0.8 * state->hz + 0.2 / interval;
+          state->bytes_per_sec = state->bytes_per_sec == 0 ? rate : 0.8 * state->bytes_per_sec + 0.2 * rate;
+        }
+      }
+      state->last_received = now;
+      state->pending = Message(message);
+      state->qos_error = false;
+    }
+    if (!pipeline) {return;}
+    bool notify = false;
+    {
+      std::lock_guard<std::mutex> lock(pipeline->mutex);
+      if (!pipeline->stop && !pipeline->paused && pipeline->generation == sub_generation) {
+        pipeline->job = Message(message);
+        pipeline->job_generation = sub_generation;
+        notify = true;
       }
     }
-    state->last_received = now;
-    state->pending = Message(message);
-    state->qos_error = false;
+    if (notify) {pipeline->cv.notify_one();}
   };
   auto qos = rclcpp::QoS(rclcpp::KeepLast(1));
   if (qos_->currentIndex() == 0) {qos.best_effort();} else {qos.reliable();}
@@ -1031,22 +1363,105 @@ void ImageView::subscribe()
   }
 }
 
+void ImageView::workerLoop(const std::shared_ptr<Pipeline> & pipeline)
+{
+  while (true) {
+    Message message;
+    Settings settings;
+    int rotation = 0;
+    uint64_t generation = 0;
+    {
+      std::unique_lock<std::mutex> lock(pipeline->mutex);
+      pipeline->cv.wait(lock, [&pipeline]() {return pipeline->stop || pipeline->job.has_value();});
+      if (pipeline->stop) {return;}
+      message = std::move(*pipeline->job);
+      pipeline->job.reset();
+      generation = pipeline->job_generation;
+      settings = pipeline->settings;
+      rotation = pipeline->rotation;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    ImageResult result = processFrame(message, settings, rotation);
+    const double process_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+#ifdef RUSAGE_THREAD
+    pipeline->worker_cpu_s.store(cpuSeconds(RUSAGE_THREAD), std::memory_order_relaxed);
+#endif
+
+    bool notify_ui = false;
+    {
+      std::lock_guard<std::mutex> lock(pipeline->mutex);
+      if (pipeline->stop || pipeline->paused || generation != pipeline->generation) {
+        continue;
+      }
+      pipeline->ready = ReadyFrame{std::move(message), std::move(result), generation, process_ms};
+      if (!pipeline->present_scheduled.exchange(true, std::memory_order_acq_rel)) {
+        notify_ui = true;
+      }
+    }
+    if (notify_ui && widget_) {
+      QMetaObject::invokeMethod(widget_, [this]() {presentReady();}, Qt::QueuedConnection);
+    }
+  }
+}
+
+void ImageView::presentReady()
+{
+  if (!pipeline_) {return;}
+  pipeline_->present_scheduled.store(false, std::memory_order_release);
+  std::optional<ReadyFrame> frame;
+  {
+    std::lock_guard<std::mutex> lock(pipeline_->mutex);
+    if (!paused_ && pipeline_->ready && pipeline_->ready->generation == pipeline_->generation) {
+      frame = std::move(pipeline_->ready);
+    }
+    pipeline_->ready.reset();
+  }
+  if (!frame) {return;}
+  displayed_ = std::move(frame->message);
+  result_ = std::move(frame->result);
+  const bool measure = canvas_->needsBenchmarkSample();
+  const auto t0 = measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  applyResult();
+  if (measure) {
+    const double ui_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    canvas_->armBenchmark(frame->process_ms + ui_ms);
+  }
+  if (!has_displayed_status_ || !result_.error.empty()) {
+    has_displayed_status_ = true;
+    updateStatus();
+  }
+}
+
+void ImageView::syncPipelineSettings(bool drop_ready)
+{
+  if (!pipeline_) {return;}
+  std::lock_guard<std::mutex> lock(pipeline_->mutex);
+  pipeline_->paused = paused_;
+  pipeline_->settings = settings_;
+  pipeline_->rotation = rotation_;
+  if (drop_ready) {pipeline_->ready.reset();}
+}
+
 void ImageView::tick()
+{
+  updateStatus();
+}
+
+void ImageView::updateStatus()
 {
   if (topic_name_.isEmpty()) {return;}
   if (!subscription_error_.isEmpty()) {setStatusText(status_, subscription_error_); return;}
   auto state = reception_;
-  std::optional<Message> next;
   std::chrono::steady_clock::time_point last;
   double hz;
   double bytes_per_sec;
   bool incompatible;
   {
     std::lock_guard<std::mutex> lock(state->mutex);
-    if (!paused_ && state->pending) {next = std::move(state->pending); state->pending.reset();}
     last = state->last_received; hz = state->hz; bytes_per_sec = state->bytes_per_sec; incompatible = state->qos_error;
   }
-  if (next) {displayed_ = std::move(next); render();}
   if (last.time_since_epoch().count() == 0) {
     setStatusText(status_, incompatible ? "QoS incompatible; change reliability" : "Waiting for image");
     // A manually entered topic may appear later with a different message type.
@@ -1065,9 +1480,8 @@ void ImageView::tick()
   if (elapsed > 2) {states << QString("Interrupted (%1 s since last image)").arg(elapsed, 0, 'f', 1);}
   if (result_.depth && !result_.valid && !result_.image.isNull()) {states << "No valid depth values";}
   if (!result_.image.isNull()) {
-    states << QString("%1 x %2 | %3 | %4 Hz | %5 | %6°").arg(result_.image.width()).arg(result_.image.height())
-      .arg(QString::fromStdString(result_.encoding)).arg(hz, 0, 'f', 1).arg(formatBandwidth(bytes_per_sec))
-      .arg(rotation_);
+    states << QString("%1 x %2 | %3 | %4 Hz | %5").arg(result_.image.width()).arg(result_.image.height())
+      .arg(QString::fromStdString(result_.encoding)).arg(hz, 0, 'f', 1).arg(formatBandwidth(bytes_per_sec));
   }
   setStatusText(status_, states.join(" | "));
 }
@@ -1075,17 +1489,12 @@ void ImageView::tick()
 void ImageView::render()
 {
   if (!displayed_) {return;}
-  result_ = std::visit([this](const auto & message) {return process(*message, settings_);}, *displayed_);
-  if (rotation_ != 0 && !result_.image.isNull()) {
-    result_.image = result_.image.transformed(QTransform().rotate(rotation_));
-    if (!result_.values.empty()) {
-      cv::Mat rotated;
-      const int code = rotation_ == 90 ? cv::ROTATE_90_CLOCKWISE :
-        rotation_ == 180 ? cv::ROTATE_180 : cv::ROTATE_90_COUNTERCLOCKWISE;
-      cv::rotate(result_.values, rotated, code);
-      result_.values = std::move(rotated);
-    }
-  }
+  result_ = processFrame(*displayed_, settings_, rotation_);
+  applyResult();
+}
+
+void ImageView::applyResult()
+{
   canvas_->setImage(result_.image, result_.values, result_.depth);
   const bool show_legend = hasLegend(result_);
   legend_->setVisible(show_legend);
@@ -1097,7 +1506,25 @@ void ImageView::setPaused(bool paused)
 {
   paused_ = paused;
   updatePauseButton(pause_, paused);
-  if (!paused) {tick();}
+  syncPipelineSettings(paused);
+  if (!paused && reception_ && pipeline_) {
+    std::optional<Message> latest;
+    {
+      std::lock_guard<std::mutex> lock(reception_->mutex);
+      if (reception_->pending) {
+        latest = std::move(reception_->pending);
+        reception_->pending.reset();
+      }
+    }
+    if (latest) {
+      {
+        std::lock_guard<std::mutex> lock(pipeline_->mutex);
+        pipeline_->job = std::move(*latest);
+        pipeline_->job_generation = pipeline_->generation;
+      }
+      pipeline_->cv.notify_one();
+    }
+  }
 }
 
 void ImageView::showPixel(int x, int y)
@@ -1161,7 +1588,20 @@ void ImageView::saveImage()
 void ImageView::shutdownPlugin()
 {
   if (timer_) {timer_->stop();}
-  raw_sub_.reset(); compressed_sub_.reset(); reception_.reset();
+  raw_sub_.reset();
+  compressed_sub_.reset();
+  if (pipeline_) {
+    {
+      std::lock_guard<std::mutex> lock(pipeline_->mutex);
+      pipeline_->stop = true;
+      pipeline_->job.reset();
+      pipeline_->ready.reset();
+    }
+    pipeline_->cv.notify_all();
+  }
+  if (worker_.joinable()) {worker_.join();}
+  reception_.reset();
+  pipeline_.reset();
 }
 
 void ImageView::saveSettings(qt_gui_cpp::Settings &, qt_gui_cpp::Settings & instance) const
@@ -1180,6 +1620,7 @@ void ImageView::restoreSettings(const qt_gui_cpp::Settings &, const qt_gui_cpp::
   const int saved_rotation = instance.value("rotation", 0).toInt();
   rotation_ = (saved_rotation == 90 || saved_rotation == 180 || saved_rotation == 270) ? saved_rotation : 0;
   if (auto * rotate = widget_->findChild<QPushButton *>("rotate")) {
+    rotate->setText(QString("%1°").arg(rotation_));
     rotate->setToolTip(QString("Rotate 90° clockwise (%1°)").arg(rotation_));
   }
   settings_.minimum = instance.value("minimum", 0.0).toDouble();
@@ -1194,6 +1635,7 @@ void ImageView::restoreSettings(const qt_gui_cpp::Settings &, const qt_gui_cpp::
     mode_->setCurrentIndex(saved_mode);
   }
   settings_.mode = static_cast<Mode>(saved_mode);
+  syncPipelineSettings(false);
   legend_->setState(result_, settings_);
 }
 }

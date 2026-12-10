@@ -512,4 +512,53 @@ TEST_F(ImageViewIntegration, BurstEventuallyShowsLatestFrame)
   EXPECT_EQ(pixel(0), arc_rqt_plugins::depthColor(255));
 }
 
+TEST_F(ImageViewIntegration, BenchmarkModeTracksSlidingWindowAndResetsOnTopicChange)
+{
+  TestContext bench_proxy;
+  arc_rqt_plugins::ImageView bench_plugin;
+  bench_plugin.passInNode(node);
+  qt_gui_cpp::PluginContext context(&bench_proxy, 2, {"--benchmark"});
+  bench_plugin.initPlugin(context);
+  ASSERT_NE(bench_proxy.widget, nullptr);
+  bench_proxy.widget->resize(400, 300);
+  bench_proxy.widget->show();
+
+  auto * topics = bench_proxy.widget->findChild<QComboBox *>("topic");
+  auto * canvas = bench_proxy.widget->findChild<QGraphicsView *>("canvas");
+  ASSERT_NE(topics, nullptr);
+  ASSERT_NE(canvas, nullptr);
+  topics->setEditText("/image_view_test");
+  QMetaObject::invokeMethod(topics->lineEdit(), "editingFinished");
+  pump(300);
+
+  cv::Mat values = (cv::Mat_<uint16_t>(1, 2) << 1000, 2000);
+  auto message = cv_bridge::CvImage(std_msgs::msg::Header(), "16UC1", values).toImageMsg();
+  for (int i = 0; i < 5; ++i) {
+    pub->publish(*message);
+    pump(70);
+    canvas->viewport()->repaint();
+    QApplication::processEvents();
+  }
+
+  const int count = canvas->property("benchmark_count").toInt();
+  const double min_ms = canvas->property("benchmark_min_ms").toDouble();
+  const double avg_ms = canvas->property("benchmark_avg_ms").toDouble();
+  const double max_ms = canvas->property("benchmark_max_ms").toDouble();
+  EXPECT_GE(count, 3);
+  EXPECT_LE(count, 100);
+  EXPECT_GT(min_ms, 0.0);
+  EXPECT_LE(min_ms, avg_ms);
+  EXPECT_LE(avg_ms, max_ms);
+
+  // Switching topic resets the 100-frame benchmark accumulator.
+  topics->setEditText("/other_topic");
+  QMetaObject::invokeMethod(topics->lineEdit(), "editingFinished");
+  pump(100);
+  EXPECT_EQ(canvas->property("benchmark_count").toInt(), 0);
+  EXPECT_DOUBLE_EQ(canvas->property("benchmark_avg_ms").toDouble(), 0.0);
+
+  bench_plugin.shutdownPlugin();
+  delete bench_proxy.widget;
+}
+
 #include "image_view_integration_test.moc"
