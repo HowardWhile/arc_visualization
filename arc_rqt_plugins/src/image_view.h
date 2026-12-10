@@ -13,7 +13,6 @@
 
 class QCheckBox;
 class QComboBox;
-class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
 class QTimer;
@@ -39,7 +38,6 @@ private:
   void subscribe();
   void tick();
   void render();
-  void updateRange();
   void saveImage();
   void setPaused(bool paused);
   void showPixel(int x, int y);
@@ -60,11 +58,10 @@ private:
   QComboBox * qos_ = nullptr;
   QComboBox * mode_ = nullptr;
   QCheckBox * automatic_ = nullptr;
-  QDoubleSpinBox * minimum_ = nullptr;
-  QDoubleSpinBox * maximum_ = nullptr;
   QPushButton * pause_ = nullptr;
   QPushButton * settings_toggle_ = nullptr;
   QWidget * settings_panel_ = nullptr;
+  QWidget * numeric_controls_ = nullptr;
   QLabel * status_ = nullptr;
   QLabel * pixel_ = nullptr;
   LegendWidget * legend_ = nullptr;
@@ -76,7 +73,7 @@ private:
   bool subscribed_compressed_ = false;
   bool paused_ = false;
   bool manual_initialized_ = false;
-  bool invalid_range_ = false;
+  int rotation_ = 0;
   Settings settings_;
   ImageResult result_;
   QString topic_name_;

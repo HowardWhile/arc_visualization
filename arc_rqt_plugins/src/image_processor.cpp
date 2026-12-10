@@ -186,28 +186,27 @@ ImageResult process(const sensor_msgs::msg::Image & message, const Settings & se
     double low = std::numeric_limits<double>::infinity();
     double high = -low;
     std::vector<double> samples;
-    const bool use_percentile = settings.automatic;
-    if (use_percentile) {
-      samples.reserve(static_cast<size_t>(raw.rows) * static_cast<size_t>(raw.cols));
-    }
+    samples.reserve(static_cast<size_t>(raw.rows) * static_cast<size_t>(raw.cols));
     for (int y = 0; y < raw.rows; ++y) {
       for (int x = 0; x < raw.cols; ++x) {
         const double value = result.values.at<double>(y, x);
         if (std::isfinite(value) && (!result.depth || value > 0)) {
-          if (use_percentile) {samples.push_back(value);}
+          samples.push_back(value);
           low = std::min(low, value);
           high = std::max(high, value);
           result.valid = true;
         }
       }
     }
-    if (use_percentile && !samples.empty()) {
+    if (!samples.empty()) {
       const auto [p_low, p_high] = percentileRange(samples);
       if (p_low < p_high) {
         low = p_low;
         high = p_high;
       }
     }
+    result.data_minimum = result.valid ? low : 0;
+    result.data_maximum = result.valid ? high : 0;
     if (!settings.automatic) {
       if (!(settings.minimum < settings.maximum)) {
         result.error = result.depth ? "Invalid depth range" : "Invalid image range";

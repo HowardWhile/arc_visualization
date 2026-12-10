@@ -3,11 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
-#include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFrame>
 #include <QGraphicsPixmapItem>
@@ -24,7 +24,9 @@
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QStyle>
+#include <QStyleOptionFrame>
 #include <QTimer>
+#include <QTransform>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <pluginlib/class_list_macros.hpp>
@@ -73,12 +75,30 @@ public:
     updatePixel();
     viewport()->update();
   }
-  void fitImage()
+  void fitImage(bool animate = false)
   {
     zoom_timer_.stop();
     fit_ = true;
-    if (!item_->pixmap().isNull()) {fitInView(item_, Qt::KeepAspectRatio);}
-    updatePixel();
+    if (item_->pixmap().isNull()) {updatePixel(); return;}
+    if (!animate) {
+      fitInView(item_, Qt::KeepAspectRatio);
+      updatePixel();
+      return;
+    }
+    const double current = transform().m11();
+    const double target = fitScale();
+    if (current <= 0 || target <= 0) {
+      fitInView(item_, Qt::KeepAspectRatio);
+      updatePixel();
+      return;
+    }
+    zoom_mode_ = ZoomMode::Fit;
+    target_scale_ = target;
+    target_center_ = item_->boundingRect().center();
+    stepZoom();
+    if (zoom_mode_ == ZoomMode::Fit) {
+      zoom_timer_.start();
+    }
   }
   std::function<void(int, int)> pixelChanged;
 protected:
@@ -94,8 +114,9 @@ protected:
     if (current <= 0) {return;}
     const double min_scale = fitScale() * 0.9;
     const double max_scale = 150.0;
-    const double base = zoom_timer_.isActive() ? target_scale_ : current;
+    const double base = (zoom_timer_.isActive() && zoom_mode_ == ZoomMode::Wheel) ? target_scale_ : current;
     const double steps = static_cast<double>(event->angleDelta().y()) / 120.0;
+    zoom_mode_ = ZoomMode::Wheel;
     target_scale_ = std::clamp(base * std::pow(1.25, steps), min_scale, max_scale);
     zoom_viewport_pos_ = event->position();
     zoom_scene_pos_ = mapToScene(zoom_viewport_pos_.toPoint());
@@ -157,6 +178,23 @@ protected:
     }
     painter->restore();
   }
+  void mousePressEvent(QMouseEvent * event) override
+  {
+    if (event->button() == Qt::LeftButton && zoom_timer_.isActive() && zoom_mode_ == ZoomMode::Fit) {
+      zoom_timer_.stop();
+      fit_ = false;
+    }
+    QGraphicsView::mousePressEvent(event);
+  }
+  void mouseDoubleClickEvent(QMouseEvent * event) override
+  {
+    if (event->button() == Qt::MiddleButton) {
+      fitImage(true);
+      event->accept();
+      return;
+    }
+    QGraphicsView::mouseDoubleClickEvent(event);
+  }
   void mouseMoveEvent(QMouseEvent * event) override
   {
     mouse_position_ = event->pos();
@@ -171,10 +209,29 @@ protected:
     QGraphicsView::leaveEvent(event);
   }
 private:
+  enum class ZoomMode { Wheel, Fit };
   void stepZoom()
   {
     const double current = transform().m11();
     if (item_->pixmap().isNull() || current <= 0) {zoom_timer_.stop(); return;}
+    if (zoom_mode_ == ZoomMode::Fit) {
+      const QPointF cur_center = mapToScene(viewport()->rect().center());
+      const double ratio = target_scale_ / current;
+      const QPointF center_delta = target_center_ - cur_center;
+      const double center_dist_px = std::hypot(center_delta.x(), center_delta.y()) * current;
+      if (std::abs(ratio - 1.0) < 0.002 && center_dist_px < 0.5) {
+        fitInView(item_, Qt::KeepAspectRatio);
+        zoom_timer_.stop();
+        zoom_mode_ = ZoomMode::Wheel;
+        updatePixel();
+        return;
+      }
+      const double step = std::pow(ratio, 0.25);
+      scale(step, step);
+      centerOn(cur_center + center_delta * 0.25);
+      updatePixel();
+      return;
+    }
     const double ratio = target_scale_ / current;
     double step = ratio;
     if (std::abs(ratio - 1.0) < 0.002) {
@@ -232,7 +289,9 @@ private:
   QGraphicsScene scene_;
   QGraphicsPixmapItem * item_;
   QTimer zoom_timer_;
+  ZoomMode zoom_mode_ = ZoomMode::Wheel;
   double target_scale_ = 1.0;
+  QPointF target_center_;
   QPointF zoom_viewport_pos_;
   QPointF zoom_scene_pos_;
   QImage image_;
@@ -255,7 +314,10 @@ static QColor legendColor(bool depth, int level)
 
 static QString legendValueText(const ImageResult & result, double value)
 {
-  return QString::number(value, 'g', 5) + (result.depth ? " m" : "");
+  if (result.depth) {
+    return QString::number(value, 'f', 2) + " m";
+  }
+  return QString::number(std::lround(value));
 }
 
 // Depth uses red (near) to blue (far); numeric grayscale uses black (min) to white (max).
@@ -274,7 +336,7 @@ static QImage legendImage(const ImageResult & result, int height, int width = 12
   const int top = 20;
   const int bottom = height - 20;
   for (int y = top; y <= bottom; ++y) {
-    const double t = static_cast<double>(y - top) / static_cast<double>(bottom - top);
+    const double t = static_cast<double>(bottom - y) / static_cast<double>(bottom - top);
     const int level = result.minimum == result.maximum ? 128 : static_cast<int>(std::lround(t * 255));
     painter.setPen(legendColor(result.depth, level));
     painter.drawLine(5, y, 25, y);
@@ -285,9 +347,9 @@ static QImage legendImage(const ImageResult & result, int height, int width = 12
       legendValueText(result, result.minimum));
   } else {
     painter.drawText(QRect(30, 0, width - 30, 35), Qt::AlignVCenter,
-      legendValueText(result, result.minimum));
-    painter.drawText(QRect(30, height - 35, width - 30, 35), Qt::AlignVCenter,
       legendValueText(result, result.maximum));
+    painter.drawText(QRect(30, height - 35, width - 30, 35), Qt::AlignVCenter,
+      legendValueText(result, result.minimum));
   }
   return image;
 }
@@ -295,15 +357,42 @@ static QImage legendImage(const ImageResult & result, int height, int width = 12
 class LegendWidget : public QWidget
 {
 public:
-  explicit LegendWidget(QWidget * parent = nullptr) : QWidget(parent) {setFixedWidth(116);}
-  void setResult(const ImageResult & result) {result_ = result; update();}
+  explicit LegendWidget(QWidget * parent = nullptr) : QWidget(parent)
+  {
+    setFixedWidth(76);
+    setMouseTracking(true);
+    setToolTip("Drag handles to adjust range; middle-button double-click to reset range");
+  }
+  void resetTrack()
+  {
+    track_initialized_ = false;
+    active_ = Handle::None;
+    hover_ = Handle::None;
+  }
+  void setState(const ImageResult & result, const Settings & settings)
+  {
+    result_ = result;
+    automatic_ = settings.automatic;
+    range_min_ = automatic_ ? result.minimum : settings.minimum;
+    range_max_ = automatic_ ? result.maximum : settings.maximum;
+    setProperty("minimum", range_min_);
+    setProperty("maximum", range_max_);
+    if (active_ == Handle::None && result.valid) {
+      updateTrack(result);
+    }
+    update();
+  }
+  std::function<void(double, double)> rangeChanged;
+  std::function<void()> resetRange;
 protected:
   void paintEvent(QPaintEvent *) override
   {
     QPainter painter(this);
     const QColor bg = palette().color(QPalette::Window);
     const QColor fg = palette().color(QPalette::WindowText);
+    const QColor muted = palette().color(QPalette::Disabled, QPalette::WindowText);
     const QColor border = palette().color(QPalette::Mid);
+    const QColor accent = palette().color(QPalette::Highlight);
     painter.fillRect(rect(), bg);
     painter.setPen(border);
     painter.drawLine(0, 0, 0, height());
@@ -313,46 +402,261 @@ protected:
         result_.depth ? QStringLiteral("No valid\ndepth values") : QStringLiteral("No valid\nvalues"));
       return;
     }
-    const int pad = 16;
-    const int top = pad;
-    const int bottom = std::max(height() - pad, top + 20);
-    const int bar_left = 12;
-    const int bar_width = 16;
+
+    QFont small = painter.font();
+    small.setPixelSize(9);
+    painter.save();
+    painter.setFont(small);
+    painter.setPen(automatic_ ? muted : accent);
+    painter.drawText(QRect(2, 2, width() - 4, 13), Qt::AlignCenter,
+      automatic_ ? QStringLiteral("AUTO") : QStringLiteral("MANUAL"));
+    painter.setPen(muted);
+    painter.drawText(QRect(2, 16, width() - 4, 14), Qt::AlignCenter,
+      QStringLiteral("↑ ") + legendValueText(result_, result_.data_maximum));
+    painter.drawText(QRect(2, barBottom() + 3, width() - 4, 14), Qt::AlignCenter,
+      QStringLiteral("↓ ") + legendValueText(result_, result_.data_minimum));
+    painter.restore();
+
+    const int top = barTop();
+    const int bottom = barBottom();
+    const int bar_left = 11;
+    const int bar_width = 12;
     const int bar_right = bar_left + bar_width;
+    const int y_min = valueToY(range_min_);
+    const int y_max = valueToY(range_max_);
+
     for (int y = top; y <= bottom; ++y) {
-      const double t = static_cast<double>(y - top) / static_cast<double>(bottom - top);
-      const int level = result_.minimum == result_.maximum ? 128 : static_cast<int>(std::lround(t * 255));
+      int level = 128;
+      if (y <= y_max) {
+        level = 255;
+      } else if (y >= y_min) {
+        level = 0;
+      } else if (y_min > y_max) {
+        const double t = static_cast<double>(y_min - y) / static_cast<double>(y_min - y_max);
+        level = static_cast<int>(std::lround(t * 255.0));
+      }
       painter.setPen(legendColor(result_.depth, level));
       painter.drawLine(bar_left, y, bar_right, y);
     }
     painter.setPen(border);
     painter.drawRect(bar_left, top, bar_width, bottom - top);
-    painter.setPen(fg);
-    const int text_left = bar_right + 8;
-    const int text_width = width() - text_left - 4;
-    if (result_.minimum == result_.maximum) {
-      painter.drawLine(bar_right + 1, (top + bottom) / 2, bar_right + 5, (top + bottom) / 2);
-      painter.drawText(QRect(text_left, (top + bottom) / 2 - 12, text_width, 24),
-        Qt::AlignVCenter | Qt::AlignLeft, legendValueText(result_, result_.minimum));
-    } else {
-      painter.drawLine(bar_right + 1, top, bar_right + 5, top);
-      painter.drawText(QRect(text_left, top - 10, text_width, 20),
-        Qt::AlignVCenter | Qt::AlignLeft, legendValueText(result_, result_.minimum));
-      painter.drawLine(bar_right + 1, bottom, bar_right + 5, bottom);
-      painter.drawText(QRect(text_left, bottom - 10, text_width, 20),
-        Qt::AlignVCenter | Qt::AlignLeft, legendValueText(result_, result_.maximum));
+
+    auto drawHandle = [&](int y, Handle handle) {
+      const bool highlighted = active_ == handle || hover_ == handle;
+      const QColor color = highlighted ? accent : fg;
+      painter.setPen(QPen(color, highlighted ? 2 : 1));
+      painter.drawLine(bar_left, y, bar_right, y);
+      QPolygon triangle;
+      triangle << QPoint(bar_left - 1, y)
+               << QPoint(bar_left - 7, y - 4)
+               << QPoint(bar_left - 7, y + 4);
+      painter.setBrush(color);
+      painter.setPen(Qt::NoPen);
+      painter.drawPolygon(triangle);
+      painter.setBrush(Qt::NoBrush);
+    };
+    drawHandle(y_min, Handle::Min);
+    drawHandle(y_max, Handle::Max);
+
+    QFont value_font = painter.font();
+    value_font.setPixelSize(10);
+    painter.setFont(value_font);
+    const int text_left = bar_right + 4;
+    const int text_width = width() - text_left - 2;
+    int label_y_min = y_min;
+    int label_y_max = y_max;
+    if (label_y_min - label_y_max < 14) {
+      const int mid = (label_y_min + label_y_max) / 2;
+      label_y_max = std::max(top, mid - 7);
+      label_y_min = std::min(bottom, mid + 7);
+    }
+    painter.setPen(active_ == Handle::Min || hover_ == Handle::Min ? accent : fg);
+    painter.drawText(QRect(text_left, label_y_min - 7, text_width, 14),
+      Qt::AlignVCenter | Qt::AlignLeft, legendValueText(result_, range_min_));
+    painter.setPen(active_ == Handle::Max || hover_ == Handle::Max ? accent : fg);
+    painter.drawText(QRect(text_left, label_y_max - 7, text_width, 14),
+      Qt::AlignVCenter | Qt::AlignLeft, legendValueText(result_, range_max_));
+  }
+  void mousePressEvent(QMouseEvent * event) override
+  {
+    if (event->button() != Qt::LeftButton || !result_.valid) {return;}
+    const int y = event->pos().y();
+    active_ = hitTest(y);
+    if (active_ == Handle::None) {
+      const int d_min = std::abs(y - valueToY(range_min_));
+      const int d_max = std::abs(y - valueToY(range_max_));
+      active_ = d_min <= d_max ? Handle::Min : Handle::Max;
+    }
+    dragTo(y);
+    event->accept();
+  }
+  void mouseMoveEvent(QMouseEvent * event) override
+  {
+    if (!result_.valid) {return;}
+    const int y = event->pos().y();
+    if (active_ != Handle::None) {
+      dragTo(y);
+      event->accept();
+      return;
+    }
+    const Handle hit = hitTest(y);
+    if (hit != hover_) {
+      hover_ = hit;
+      setCursor(hover_ != Handle::None ? Qt::SizeVerCursor : Qt::ArrowCursor);
+      update();
     }
   }
+  void mouseReleaseEvent(QMouseEvent * event) override
+  {
+    if (event->button() == Qt::LeftButton && active_ != Handle::None) {
+      active_ = Handle::None;
+      update();
+      event->accept();
+    }
+  }
+  void mouseDoubleClickEvent(QMouseEvent * event) override
+  {
+    if (event->button() == Qt::MiddleButton && resetRange) {
+      active_ = Handle::None;
+      resetTrack();
+      resetRange();
+      event->accept();
+    }
+  }
+  void leaveEvent(QEvent * event) override
+  {
+    if (hover_ != Handle::None) {
+      hover_ = Handle::None;
+      setCursor(Qt::ArrowCursor);
+      update();
+    }
+    QWidget::leaveEvent(event);
+  }
 private:
+  enum class Handle { None, Min, Max };
+  int barTop() const {return 34;}
+  int barBottom() const {return std::max(height() - 20, barTop() + 40);}
+  void updateTrack(const ImageResult & result)
+  {
+    if (automatic_) {
+      const double base_min = result.minimum;
+      const double base_max = result.maximum;
+      const double span = std::max(base_max - base_min, result.depth ? 1.0 : 10.0);
+      const double margin = span * 0.15;
+      track_min_ = result.depth ? std::max(0.0, base_min - margin) : base_min - margin;
+      track_max_ = base_max + margin;
+      if (track_max_ <= track_min_) {track_max_ = track_min_ + 1.0;}
+      track_initialized_ = true;
+      return;
+    }
+    if (!track_initialized_ || range_min_ < track_min_ || range_max_ > track_max_) {
+      double base_min = range_min_;
+      double base_max = range_max_;
+      if (result.valid) {
+        base_min = std::min(base_min, result.data_minimum);
+        base_max = std::max(base_max, result.data_maximum);
+      }
+      const double span = std::max(base_max - base_min, result.depth ? 1.0 : 10.0);
+      const double margin = span * 0.15;
+      track_min_ = result.depth ? std::max(0.0, base_min - margin) : base_min - margin;
+      track_max_ = base_max + margin;
+      if (track_max_ <= track_min_) {track_max_ = track_min_ + 1.0;}
+      track_initialized_ = true;
+    }
+  }
+  int valueToY(double value) const
+  {
+    const int top = barTop();
+    const int bottom = barBottom();
+    if (track_max_ <= track_min_) {return (top + bottom) / 2;}
+    const double t = std::clamp((value - track_min_) / (track_max_ - track_min_), 0.0, 1.0);
+    return bottom - static_cast<int>(std::lround(t * static_cast<double>(bottom - top)));
+  }
+  double yToValue(int y) const
+  {
+    const int top = barTop();
+    const int bottom = barBottom();
+    const double t = std::clamp(
+      static_cast<double>(bottom - y) / static_cast<double>(bottom - top), 0.0, 1.0);
+    return track_min_ + t * (track_max_ - track_min_);
+  }
+  Handle hitTest(int y) const
+  {
+    const int d_min = std::abs(y - valueToY(range_min_));
+    const int d_max = std::abs(y - valueToY(range_max_));
+    if (std::min(d_min, d_max) > 10) {return Handle::None;}
+    return d_min <= d_max ? Handle::Min : Handle::Max;
+  }
+  void dragTo(int y)
+  {
+    if (!track_initialized_) {updateTrack(result_);}
+    const double min_gap = std::max((track_max_ - track_min_) * 0.01, result_.depth ? 0.01 : 1.0);
+    const double v = yToValue(y);
+    if (active_ == Handle::Min) {
+      range_min_ = std::clamp(v, track_min_, range_max_ - min_gap);
+    } else if (active_ == Handle::Max) {
+      range_max_ = std::clamp(v, range_min_ + min_gap, track_max_);
+    }
+    automatic_ = false;
+    setProperty("minimum", range_min_);
+    setProperty("maximum", range_max_);
+    if (rangeChanged) {rangeChanged(range_min_, range_max_);}
+    update();
+  }
   ImageResult result_;
+  bool automatic_ = true;
+  bool track_initialized_ = false;
+  double track_min_ = 0.0;
+  double track_max_ = 10.0;
+  double range_min_ = 0.0;
+  double range_max_ = 10.0;
+  Handle active_ = Handle::None;
+  Handle hover_ = Handle::None;
 };
+
+class ElidingLineEdit : public QLineEdit
+{
+public:
+  using QLineEdit::QLineEdit;
+protected:
+  void paintEvent(QPaintEvent * event) override
+  {
+    if (hasFocus() || text().isEmpty()) {
+      QLineEdit::paintEvent(event);
+      return;
+    }
+    QStyleOptionFrame option;
+    initStyleOption(&option);
+    QRect content = style()->subElementRect(QStyle::SE_LineEditContents, &option, this);
+    const QMargins margins = textMargins();
+    content.adjust(margins.left() + 2, margins.top(), -margins.right() - 2, -margins.bottom());
+    if (fontMetrics().horizontalAdvance(text()) <= content.width()) {
+      QLineEdit::paintEvent(event);
+      return;
+    }
+    QPainter painter(this);
+    style()->drawPrimitive(QStyle::PE_PanelLineEdit, &option, &painter, this);
+    painter.setPen(palette().color(isEnabled() ? QPalette::Active : QPalette::Disabled, QPalette::Text));
+    const QString elided = fontMetrics().elidedText(text(), Qt::ElideMiddle, content.width());
+    painter.drawText(content, Qt::AlignLeft | Qt::AlignVCenter, elided);
+  }
+};
+
+static void updateTopicTooltip(QComboBox * combo, const QString & topic)
+{
+  const QString tip = topic.isEmpty() ?
+    QStringLiteral("Image topic (select or enter and press Enter)") :
+    QStringLiteral("Image topic: ") + topic;
+  combo->setToolTip(tip);
+  if (combo->lineEdit()) {combo->lineEdit()->setToolTip(tip);}
+}
 
 static void updatePauseButton(QPushButton * button, bool paused)
 {
   button->setIcon(paused ?
     QIcon::fromTheme("media-playback-start", button->style()->standardIcon(QStyle::SP_MediaPlay)) :
     QIcon::fromTheme("media-playback-pause", button->style()->standardIcon(QStyle::SP_MediaPause)));
-  button->setToolTip(paused ? "Resume frame updates" : "Pause frame updates");
+  button->setToolTip(paused ? "Paused — click to resume" : "Live — click to pause");
 }
 
 static void setStatusText(QLabel * label, const QString & text)
@@ -385,8 +689,10 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   widget_->setStyleSheet(
     "#toolbar { border-bottom: 1px solid palette(mid); }"
     "#settings_panel { background-color: palette(alternate-base); border-bottom: 1px solid palette(mid); }"
-    "#settings_panel QDoubleSpinBox[readOnly=\"true\"] { color: palette(disabled, text); }"
     "#status_bar { background-color: palette(alternate-base); border-top: 1px solid palette(mid); }"
+    "#status_bar QPushButton#pause { border: none; padding: 1px; border-radius: 3px; }"
+    "#status_bar QPushButton#pause:hover { background-color: palette(midlight); }"
+    "#status_bar QPushButton#pause:checked { background-color: palette(mid); }"
     "#toolbar QPushButton { padding: 3px 8px; }"
     "#toolbar QPushButton[iconOnly=\"true\"] { padding: 3px 6px; }");
 
@@ -411,40 +717,47 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   topic_ = new QComboBox(toolbar);
   topic_->setObjectName("topic");
   topic_->setEditable(true);
+  topic_->setLineEdit(new ElidingLineEdit(topic_));
   topic_->setInsertPolicy(QComboBox::NoInsert);
-  topic_->setMinimumContentsLength(20);
+  topic_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  topic_->setMinimumContentsLength(10);
+  if (topic_->view()) {topic_->view()->setTextElideMode(Qt::ElideMiddle);}
   if (topic_->lineEdit()) {topic_->lineEdit()->setPlaceholderText("Select or enter image topic...");}
+  updateTopicTooltip(topic_, {});
   auto * refresh = new QPushButton(toolbar);
   refresh->setObjectName("refresh");
   refresh->setProperty("iconOnly", true);
   refresh->setIcon(widget_->style()->standardIcon(QStyle::SP_BrowserReload));
   refresh->setToolTip("Refresh available image topics");
-  pause_ = new QPushButton(toolbar);
-  pause_->setObjectName("pause");
-  pause_->setProperty("iconOnly", true);
-  pause_->setCheckable(true);
-  updatePauseButton(pause_, false);
   auto * fit = new QPushButton(toolbar);
   fit->setObjectName("fit");
   fit->setProperty("iconOnly", true);
   fit->setIcon(QIcon::fromTheme("zoom-fit-best", widget_->style()->standardIcon(QStyle::SP_TitleBarMaxButton)));
-  fit->setToolTip("Fit full image to view");
+  fit->setToolTip("Fit full image to view (Middle-button double-click)");
+  auto * rotate = new QPushButton(toolbar);
+  rotate->setObjectName("rotate");
+  rotate->setProperty("iconOnly", true);
+  rotate->setIcon(QIcon::fromTheme(
+    "object-rotate-right", widget_->style()->standardIcon(QStyle::SP_BrowserReload)));
+  rotate->setToolTip("Rotate 90° clockwise (0°)");
   auto * save = new QPushButton(toolbar);
   save->setObjectName("save");
   save->setProperty("iconOnly", true);
   save->setIcon(QIcon::fromTheme("document-save", widget_->style()->standardIcon(QStyle::SP_DialogSaveButton)));
   save->setToolTip("Save full-resolution image");
-  settings_toggle_ = new QPushButton("Settings ▾", toolbar);
+  settings_toggle_ = new QPushButton(toolbar);
   settings_toggle_->setObjectName("settings_toggle");
+  settings_toggle_->setProperty("iconOnly", true);
   settings_toggle_->setCheckable(true);
   settings_toggle_->setChecked(false);
-  settings_toggle_->setToolTip("Show or hide QoS and depth display settings");
-  controls->addWidget(new QLabel("Topic", toolbar));
+  settings_toggle_->setIcon(QIcon::fromTheme(
+    "preferences-system", widget_->style()->standardIcon(QStyle::SP_FileDialogDetailedView)));
+  settings_toggle_->setToolTip("Show settings");
   controls->addWidget(topic_, 1);
   controls->addWidget(refresh);
   controls->addWidget(makeSeparator(toolbar));
-  controls->addWidget(pause_);
   controls->addWidget(fit);
+  controls->addWidget(rotate);
   controls->addWidget(save);
   controls->addWidget(makeSeparator(toolbar));
   controls->addWidget(settings_toggle_);
@@ -465,18 +778,6 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   automatic_ = new QCheckBox("Auto range", settings_panel_);
   automatic_->setObjectName("auto_range");
   automatic_->setChecked(true);
-  minimum_ = new QDoubleSpinBox(settings_panel_);
-  maximum_ = new QDoubleSpinBox(settings_panel_);
-  minimum_->setObjectName("minimum");
-  maximum_->setObjectName("maximum");
-  for (auto * spin : {minimum_, maximum_}) {
-    spin->setRange(-1000000, 1000000);
-    spin->setDecimals(3);
-    spin->setSuffix(" m");
-    spin->setMaximumWidth(105);
-    spin->setReadOnly(true);
-  }
-  maximum_->setValue(10);
   auto makeSettingLabel = [](const QString & text, QWidget * parent) {
     auto * label = new QLabel(text, parent);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
@@ -485,14 +786,15 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   };
   ranges->addWidget(makeSettingLabel("QoS", settings_panel_));
   ranges->addWidget(qos_);
-  ranges->addWidget(makeSeparator(settings_panel_));
-  ranges->addWidget(makeSettingLabel("Mode", settings_panel_));
-  ranges->addWidget(mode_);
-  ranges->addWidget(automatic_);
-  ranges->addWidget(makeSettingLabel("Near", settings_panel_));
-  ranges->addWidget(minimum_);
-  ranges->addWidget(makeSettingLabel("Far", settings_panel_));
-  ranges->addWidget(maximum_);
+  numeric_controls_ = new QWidget(settings_panel_);
+  auto * numeric_layout = new QHBoxLayout(numeric_controls_);
+  numeric_layout->setContentsMargins(0, 0, 0, 0);
+  numeric_layout->setSpacing(8);
+  numeric_layout->addWidget(makeSeparator(numeric_controls_));
+  numeric_layout->addWidget(makeSettingLabel("Mode", numeric_controls_));
+  numeric_layout->addWidget(mode_);
+  numeric_layout->addWidget(automatic_);
+  ranges->addWidget(numeric_controls_);
   ranges->addStretch();
   settings_panel_->setVisible(false);
   layout->addWidget(settings_panel_);
@@ -516,7 +818,12 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   status_bar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
   auto * status_layout = new QHBoxLayout(status_bar);
   status_layout->setContentsMargins(8, 2, 8, 2);
-  status_layout->setSpacing(12);
+  status_layout->setSpacing(6);
+  pause_ = new QPushButton(status_bar);
+  pause_->setObjectName("pause");
+  pause_->setCheckable(true);
+  pause_->setIconSize(QSize(14, 14));
+  updatePauseButton(pause_, false);
   status_ = new QLabel("Select an image topic", status_bar);
   status_->setObjectName("status");
   status_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
@@ -531,9 +838,12 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     status_->sizeHint().height(),
     status_->fontMetrics().height() + 6,
     pixel_->fontMetrics().height() + 6});
+  pause_->setFixedSize(row_height, row_height);
   status_->setFixedHeight(row_height);
   pixel_->setFixedHeight(row_height);
+  status_layout->addWidget(pause_);
   status_layout->addWidget(status_, 1);
+  status_layout->addSpacing(6);
   status_layout->addWidget(pixel_);
   layout->addWidget(status_bar);
   context.addWidget(widget_);
@@ -541,18 +851,46 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
 
   connect(settings_toggle_, &QPushButton::toggled, this, [this](bool checked) {
     settings_panel_->setVisible(checked);
-    settings_toggle_->setText(checked ? "Settings ▴" : "Settings ▾");
+    settings_toggle_->setToolTip(checked ? "Hide settings" : "Show settings");
   });
 
   connect(refresh, &QPushButton::clicked, this, [this]() {refreshTopics();});
   connect(topic_->lineEdit(), &QLineEdit::editingFinished, this, [this]() {changeTopic();});
-  connect(topic_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {changeTopic();});
+  connect(topic_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
+    changeTopic();
+    topic_->clearFocus();
+  });
   connect(qos_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {subscribe();});
   connect(pause_, &QPushButton::toggled, this, [this](bool checked) {setPaused(checked);});
-  connect(fit, &QPushButton::clicked, this, [this]() {canvas_->fitImage();});
+  connect(fit, &QPushButton::clicked, this, [this]() {canvas_->fitImage(true);});
+  connect(rotate, &QPushButton::clicked, this, [this, rotate]() {
+    rotation_ = (rotation_ + 90) % 360;
+    rotate->setToolTip(QString("Rotate 90° clockwise (%1°)").arg(rotation_));
+    render();
+    tick();
+  });
   connect(save, &QPushButton::clicked, this, [this]() {saveImage();});
   connect(mode_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
-    settings_.mode = static_cast<Mode>(index); render();
+    const Mode previous = settings_.mode;
+    settings_.mode = static_cast<Mode>(index);
+    if (settings_.mode != previous) {
+      legend_->resetTrack();
+      if (!settings_.automatic && displayed_) {
+        Settings probe = settings_;
+        probe.automatic = true;
+        const auto auto_result = std::visit(
+          [&probe](const auto & message) {return process(*message, probe);}, *displayed_);
+        if (auto_result.valid) {
+          settings_.minimum = auto_result.minimum;
+          settings_.maximum = auto_result.maximum;
+          if (settings_.minimum == settings_.maximum) {
+            settings_.minimum = auto_result.depth ? std::max(0.0, settings_.minimum - 0.5) : settings_.minimum - 0.5;
+            settings_.maximum = std::max(settings_.minimum + 1.0, settings_.maximum + 0.5);
+          }
+        }
+      }
+    }
+    render();
   });
   connect(automatic_, &QCheckBox::toggled, this, [this](bool checked) {
     if (!checked && !manual_initialized_) {
@@ -561,19 +899,38 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
         low = result_.minimum; high = result_.maximum;
         if (low == high) {low = std::max(0.0, low - 0.5); high = std::max(low + 1.0, high + 0.5);}
       }
-      const QSignalBlocker block_min(minimum_), block_max(maximum_);
-      minimum_->setValue(low); maximum_->setValue(high);
+      settings_.minimum = low;
+      settings_.maximum = high;
       manual_initialized_ = true;
     }
-    for (auto * spin : {minimum_, maximum_}) {
-      spin->setReadOnly(checked);
-      spin->style()->unpolish(spin);
-      spin->style()->polish(spin);
-    }
-    updateRange();
+    settings_.automatic = checked;
+    if (checked) {legend_->resetTrack();}
+    render();
   });
-  connect(minimum_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) {updateRange();});
-  connect(maximum_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) {updateRange();});
+  legend_->rangeChanged = [this](double low, double high) {
+    settings_.automatic = false;
+    settings_.minimum = low;
+    settings_.maximum = high;
+    manual_initialized_ = true;
+    {
+      const QSignalBlocker blocker(automatic_);
+      automatic_->setChecked(false);
+    }
+    render();
+  };
+  legend_->resetRange = [this]() {
+    if (!result_.valid) {return;}
+    double low = result_.data_minimum;
+    double high = result_.data_maximum;
+    if (low == high) {
+      low = result_.depth ? std::max(0.0, low - 0.5) : low - 0.5;
+      high = std::max(low + 1.0, high + 0.5);
+    }
+    settings_.minimum = low;
+    settings_.maximum = high;
+    manual_initialized_ = true;
+    render();
+  };
   canvas_->pixelChanged = [this](int x, int y) {showPixel(x, y);};
   timer_ = new QTimer(widget_);
   connect(timer_, &QTimer::timeout, this, [this]() {tick();});
@@ -600,8 +957,10 @@ void ImageView::changeTopic()
   const QString selected = topic_->currentText().trimmed();
   if (selected == topic_name_) {return;}
   topic_name_ = selected;
+  updateTopicTooltip(topic_, topic_name_);
   displayed_.reset(); result_ = ImageResult{};
-  canvas_->setImage(QImage()); legend_->hide(); pixel_->clear();
+  canvas_->setImage(QImage()); legend_->resetTrack(); legend_->hide(); pixel_->clear();
+  numeric_controls_->setVisible(true);
   {
     const QSignalBlocker blocker(pause_);
     pause_->setChecked(false);
@@ -689,8 +1048,7 @@ void ImageView::tick()
   }
   if (next) {displayed_ = std::move(next); render();}
   if (last.time_since_epoch().count() == 0) {
-    setStatusText(status_, incompatible ? "QoS incompatible; change reliability" :
-      paused_ ? "Paused | Waiting for image" : "Waiting for image");
+    setStatusText(status_, incompatible ? "QoS incompatible; change reliability" : "Waiting for image");
     // A manually entered topic may appear later with a different message type.
     const auto now = std::chrono::steady_clock::now();
     if (now - last_graph_check_ >= std::chrono::seconds(1)) {
@@ -702,47 +1060,37 @@ void ImageView::tick()
   }
   const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - last).count();
   QStringList states;
-  if (paused_) {states << "Paused";}
   if (incompatible) {states << "QoS incompatible; change reliability";}
-  if (invalid_range_) {states << "Invalid range: near must be less than far; using previous range";}
   if (!result_.error.empty()) {states << "Decode failed: " + QString::fromStdString(result_.error);}
   if (elapsed > 2) {states << QString("Interrupted (%1 s since last image)").arg(elapsed, 0, 'f', 1);}
   if (result_.depth && !result_.valid && !result_.image.isNull()) {states << "No valid depth values";}
-  if (states.isEmpty()) {states << "Live";}
-  QString state_text = states.join(" | ");
   if (!result_.image.isNull()) {
-    state_text += QString(" | %1 x %2 | %3 | %4 Hz | %5").arg(result_.image.width()).arg(result_.image.height())
-      .arg(QString::fromStdString(result_.encoding)).arg(hz, 0, 'f', 1).arg(formatBandwidth(bytes_per_sec));
+    states << QString("%1 x %2 | %3 | %4 Hz | %5 | %6°").arg(result_.image.width()).arg(result_.image.height())
+      .arg(QString::fromStdString(result_.encoding)).arg(hz, 0, 'f', 1).arg(formatBandwidth(bytes_per_sec))
+      .arg(rotation_);
   }
-  setStatusText(status_, state_text);
+  setStatusText(status_, states.join(" | "));
 }
 
 void ImageView::render()
 {
   if (!displayed_) {return;}
   result_ = std::visit([this](const auto & message) {return process(*message, settings_);}, *displayed_);
-  const QString suffix = result_.depth ? " m" : "";
-  if (minimum_->suffix() != suffix) {
-    minimum_->setSuffix(suffix);
-    maximum_->setSuffix(suffix);
+  if (rotation_ != 0 && !result_.image.isNull()) {
+    result_.image = result_.image.transformed(QTransform().rotate(rotation_));
+    if (!result_.values.empty()) {
+      cv::Mat rotated;
+      const int code = rotation_ == 90 ? cv::ROTATE_90_CLOCKWISE :
+        rotation_ == 180 ? cv::ROTATE_180 : cv::ROTATE_90_COUNTERCLOCKWISE;
+      cv::rotate(result_.values, rotated, code);
+      result_.values = std::move(rotated);
+    }
   }
   canvas_->setImage(result_.image, result_.values, result_.depth);
   const bool show_legend = hasLegend(result_);
   legend_->setVisible(show_legend);
-  if (show_legend) {legend_->setResult(result_);}
-}
-
-void ImageView::updateRange()
-{
-  if (!automatic_->isChecked() && minimum_->value() >= maximum_->value()) {
-    invalid_range_ = true;
-    status_->setText("Invalid range: near must be less than far; using previous range");
-    return;
-  }
-  invalid_range_ = false;
-  settings_.automatic = automatic_->isChecked();
-  if (!settings_.automatic) {settings_.minimum = minimum_->value(); settings_.maximum = maximum_->value();}
-  render();
+  if (show_legend) {legend_->setState(result_, settings_);}
+  numeric_controls_->setVisible(result_.image.isNull() || show_legend);
 }
 
 void ImageView::setPaused(bool paused)
@@ -824,23 +1172,29 @@ void ImageView::saveSettings(qt_gui_cpp::Settings &, qt_gui_cpp::Settings & inst
   instance.setValue("minimum", settings_.minimum);
   instance.setValue("maximum", settings_.maximum);
   instance.setValue("manual_initialized", manual_initialized_);
+  instance.setValue("rotation", rotation_);
 }
 
 void ImageView::restoreSettings(const qt_gui_cpp::Settings &, const qt_gui_cpp::Settings & instance)
 {
+  const int saved_rotation = instance.value("rotation", 0).toInt();
+  rotation_ = (saved_rotation == 90 || saved_rotation == 180 || saved_rotation == 270) ? saved_rotation : 0;
+  if (auto * rotate = widget_->findChild<QPushButton *>("rotate")) {
+    rotate->setToolTip(QString("Rotate 90° clockwise (%1°)").arg(rotation_));
+  }
   settings_.minimum = instance.value("minimum", 0.0).toDouble();
   settings_.maximum = instance.value("maximum", 10.0).toDouble();
   manual_initialized_ = instance.value("manual_initialized", false).toBool();
-  {
-    const QSignalBlocker b1(minimum_), b2(maximum_);
-    minimum_->setValue(settings_.minimum); maximum_->setValue(settings_.maximum);
-  }
   automatic_->setChecked(instance.value("automatic", true).toBool());
   topic_->setEditText(instance.value("topic", "").toString());
   changeTopic();
   const int saved_mode = std::clamp(instance.value("mode", 0).toInt(), 0, 2);
-  mode_->setCurrentIndex(saved_mode);
+  {
+    const QSignalBlocker block_mode(mode_);
+    mode_->setCurrentIndex(saved_mode);
+  }
   settings_.mode = static_cast<Mode>(saved_mode);
+  legend_->setState(result_, settings_);
 }
 }
 
