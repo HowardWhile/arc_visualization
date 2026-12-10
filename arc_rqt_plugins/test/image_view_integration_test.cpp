@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <QAction>
 #include <QApplication>
 #include <QComboBox>
 #include <QCheckBox>
@@ -202,7 +203,7 @@ TEST_F(ImageViewIntegration, SavePreservesFullResolutionAndAddsDepthLegend)
     filename->setText(QFileInfo(path).fileName());
     QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
   });
-  proxy.widget->findChild<QPushButton *>("save")->click();
+  proxy.widget->findChild<QAction *>("save")->trigger();
   SCOPED_TRACE(dir.path().toStdString() + ": " + QDir(dir.path()).entryList(QDir::Files).join(", ").toStdString());
   const QImage saved(path);
   ASSERT_FALSE(saved.isNull());
@@ -372,7 +373,7 @@ TEST_F(ImageViewIntegration, SaveFormatsAndPausedZoomDoNotCrop)
       filename->setText(QFileInfo(base).fileName());
       QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
     });
-    proxy.widget->findChild<QPushButton *>("save")->click();
+    proxy.widget->findChild<QAction *>("save")->trigger();
     const QImage saved(base + "." + entry.second);
     ASSERT_FALSE(saved.isNull()) << entry.second.toStdString();
     EXPECT_EQ(saved.size(), QSize(225, 100));
@@ -414,7 +415,7 @@ TEST_F(ImageViewIntegration, ExistingFileRequiresOverwriteConfirmation)
     });
     QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
   });
-  proxy.widget->findChild<QPushButton *>("save")->click();
+  proxy.widget->findChild<QAction *>("save")->trigger();
   EXPECT_TRUE(confirmed);
   const QImage saved(path);
   ASSERT_EQ(saved.size(), QSize(1, 1));

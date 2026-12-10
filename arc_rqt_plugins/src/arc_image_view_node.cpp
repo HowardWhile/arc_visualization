@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <QAbstractItemView>
+#include <QAction>
 #include <QApplication>
 #include <QComboBox>
 #include <QDateTime>
@@ -23,6 +24,7 @@
 #include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPainter>
 #include <QPalette>
 #include <QPushButton>
@@ -38,6 +40,19 @@ namespace arc_rqt_plugins
 {
 namespace
 {
+class TopicComboBox : public QComboBox
+{
+public:
+  using QComboBox::QComboBox;
+  std::function<void()> beforePopup;
+
+  void showPopup() override
+  {
+    if (beforePopup) {beforePopup();}
+    QComboBox::showPopup();
+  }
+};
+
 class ElidingLineEdit : public QLineEdit
 {
 public:
@@ -204,7 +219,9 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   auto * controls = new QHBoxLayout(toolbar);
   controls->setContentsMargins(8, 6, 8, 6);
   controls->setSpacing(6);
-  topic_ = new QComboBox(toolbar);
+  auto * topic_combo = new TopicComboBox(toolbar);
+  topic_combo->beforePopup = [this]() {refreshTopics();};
+  topic_ = topic_combo;
   topic_->setObjectName("topic");
   topic_->setEditable(true);
   topic_->setLineEdit(new ElidingLineEdit(topic_));
@@ -214,11 +231,6 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   if (topic_->view()) {topic_->view()->setTextElideMode(Qt::ElideMiddle);}
   if (topic_->lineEdit()) {topic_->lineEdit()->setPlaceholderText("Select or enter image topic...");}
   updateTopicTooltip(topic_, {});
-  auto * refresh = new QPushButton(toolbar);
-  refresh->setObjectName("refresh");
-  refresh->setProperty("iconOnly", true);
-  refresh->setIcon(widget_->style()->standardIcon(QStyle::SP_BrowserReload));
-  refresh->setToolTip("Refresh available image topics");
   auto * fit = new QPushButton(toolbar);
   fit->setObjectName("fit");
   fit->setProperty("iconOnly", true);
@@ -236,11 +248,6 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     }
   };
   updateFitButton(true);
-  auto * save = new QPushButton(toolbar);
-  save->setObjectName("save");
-  save->setProperty("iconOnly", true);
-  save->setIcon(QIcon::fromTheme("document-save", widget_->style()->standardIcon(QStyle::SP_DialogSaveButton)));
-  save->setToolTip("Save full-resolution image");
   settings_toggle_ = new QPushButton(toolbar);
   settings_toggle_->setObjectName("settings_toggle");
   settings_toggle_->setProperty("iconOnly", true);
@@ -250,10 +257,8 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     "preferences-system", widget_->style()->standardIcon(QStyle::SP_FileDialogDetailedView)));
   settings_toggle_->setToolTip("Show settings");
   controls->addWidget(topic_, 1);
-  controls->addWidget(refresh);
   controls->addWidget(makeSeparator(toolbar));
   controls->addWidget(fit);
-  controls->addWidget(save);
   controls->addWidget(makeSeparator(toolbar));
   controls->addWidget(settings_toggle_);
   layout->addWidget(toolbar);
@@ -318,6 +323,19 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
   image_layout->setSpacing(0);
   canvas_ = new ImageCanvas(widget_);
   canvas_->setObjectName("canvas");
+  auto * save_action = new QAction(
+    QIcon::fromTheme("document-save", widget_->style()->standardIcon(QStyle::SP_DialogSaveButton)),
+    "Save image...", canvas_);
+  save_action->setObjectName("save");
+  canvas_->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(save_action, &QAction::triggered, this, [this]() {saveImage();});
+  connect(canvas_, &QWidget::customContextMenuRequested, this,
+    [this, save_action](const QPoint & pos) {
+      save_action->setEnabled(!result_.image.isNull());
+      QMenu menu(canvas_);
+      menu.addAction(save_action);
+      menu.exec(canvas_->mapToGlobal(pos));
+    });
   benchmark_enabled_ = context.argv().contains("--benchmark");
   canvas_->setBenchmarkEnabled(benchmark_enabled_);
   legend_ = new LegendWidget(widget_);
@@ -378,7 +396,6 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     settings_toggle_->setToolTip(checked ? "Hide settings" : "Show settings");
   });
 
-  connect(refresh, &QPushButton::clicked, this, [this]() {refreshTopics();});
   connect(topic_->lineEdit(), &QLineEdit::editingFinished, this, [this]() {changeTopic();});
   connect(topic_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
     changeTopic();
@@ -427,7 +444,6 @@ void ImageView::initPlugin(qt_gui_cpp::PluginContext & context)
     render();
     updateStatus();
   });
-  connect(save, &QPushButton::clicked, this, [this]() {saveImage();});
   connect(mode_, &QPushButton::toggled, this, [this](bool grayscale) {
     const Mode previous = settings_.mode;
     settings_.mode = grayscale ? Mode::Image : Mode::Auto;
