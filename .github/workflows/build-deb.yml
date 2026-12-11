@@ -1,50 +1,74 @@
-name: Build ROS Jazzy Debian packages
+name: Build ROS Debian packages
 
+# Manual trigger only (Actions -> Run workflow or gh workflow run)
 on:
   workflow_dispatch:
+    inputs:
+      distro:
+        description: ROS 2 distro to build
+        type: choice
+        default: all
+        options:
+          - all
+          - humble
+          - jazzy
+          - lyrical
 
 permissions:
   contents: read
+  actions: write # Needed to delete old artifacts
 
 jobs:
   build:
-    name: Build ${{ matrix.arch }} packages
+    name: Build ${{ matrix.distro }} ${{ matrix.arch }} packages
     strategy:
-      fail-fast: false
+      fail-fast: false # One combo fail does not cancel others
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    container: ros:jazzy-ros-base-noble
+        distro: ${{ fromJson((inputs.distro == 'all' || inputs.distro == '') && '["humble","jazzy","lyrical"]' || format('["{0}"]', inputs.distro)) }}
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    container: ${{ fromJson('{"humble":"ros:humble-ros-base-jammy","jazzy":"ros:jazzy-ros-base-noble","lyrical":"ros:lyrical-ros-base"}')[matrix.distro] }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
 
+      # Local act lacks bundled node >= 18; skipped on GitHub Cloud
       - name: Install Node.js for local act
         if: env.ACT == 'true'
         run: |
           set -eo pipefail
-          if ! command -v node >/dev/null 2>&1; then
+          need_node=1
+          if command -v node >/dev/null 2>&1; then
+            major="$(node -p 'process.versions.node.split(".")[0]')"
+            [ "$major" -ge 18 ] && need_node=0
+          fi
+          if [ "$need_node" -eq 1 ]; then
+            os_version="$(. /etc/os-release && printf '%s' "$VERSION_CODENAME")"
             apt-get update
+            if [ "$os_version" = "jammy" ]; then
+              apt-get install -y --no-install-recommends ca-certificates curl gnupg
+              curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+            fi
             apt-get install -y --no-install-recommends nodejs
           fi
 
+      # Cache APT .deb downloads; key tied to distro, arch, and package.xml
       - name: Cache APT archives
         uses: actions/cache@v4
         with:
           path: /var/cache/apt/archives
-          key: apt-jazzy-${{ matrix.arch }}-${{ hashFiles('**/package.xml') }}
+          key: apt-${{ matrix.distro }}-${{ matrix.arch }}-${{ hashFiles('**/package.xml') }}
           restore-keys: |
-            apt-jazzy-${{ matrix.arch }}-
+            apt-${{ matrix.distro }}-${{ matrix.arch }}-
 
+      # Install packaging tools and rosdep dependencies
       - name: Install packaging tools and dependencies
         run: |
           set -eo pipefail
+          distro="${{ matrix.distro }}"
+          # Disable Docker apt auto-clean so actions/cache saves .debs
           rm -f /etc/apt/apt.conf.d/docker-clean
           echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
           apt-get update
@@ -53,43 +77,104 @@ jobs:
           if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then
             rosdep init
           fi
-          rosdep update --rosdistro jazzy
+          rosdep update --rosdistro "$distro"
           rosdep install --from-paths arc_rqt_plugins arc_rviz_plugins \
-            --ignore-src --rosdistro jazzy -y
+            --ignore-src --rosdistro "$distro" -y
 
+      # Build both .debs, verify install, compute artifact name
       - name: Build and verify Debian packages
         run: |
           set -eo pipefail
-          source /opt/ros/jazzy/setup.bash
+          distro="${{ matrix.distro }}"
+          os_version="$(. /etc/os-release && printf '%s' "$VERSION_CODENAME")"
+          source "/opt/ros/${distro}/setup.bash"
           arch="$(dpkg --print-architecture)"
           test "$arch" = "${{ matrix.arch }}"
-          rm -rf dist ros-jazzy-*.deb
+          # Clean old outputs for local act --reuse compatibility
+          rm -rf dist "ros-${distro}-"*.deb
           mkdir -p dist
           for package in arc_rqt_plugins arc_rviz_plugins; do
             rm -rf "$package/debian"
             (
               cd "$package"
-              bloom-generate rosdebian --os-name ubuntu --os-version noble --ros-distro jazzy
-              DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -b -us -uc
+              # Generate debian/ via bloom; build binary .deb in parallel without tests
+              bloom-generate rosdebian --os-name ubuntu --os-version "$os_version" --ros-distro "$distro"
+              DEB_BUILD_OPTIONS="nocheck parallel=$(nproc)" dpkg-buildpackage -b -us -uc
             )
+            # Read version, verify pkg name/arch, rename into dist/
             version="$(python3 -c 'import sys, xml.etree.ElementTree as ET; print(ET.parse(sys.argv[1]).getroot().findtext("version"))' "$package/package.xml")"
-            debs=(ros-jazzy-"${package//_/-}"_*_"$arch".deb)
+            debs=("ros-${distro}-${package//_/-}_"*"_${arch}.deb")
             test "${#debs[@]}" -eq 1
             test -f "${debs[0]}"
-            test "$(dpkg-deb -f "${debs[0]}" Package)" = "ros-jazzy-${package//_/-}"
+            test "$(dpkg-deb -f "${debs[0]}" Package)" = "ros-${distro}-${package//_/-}"
             test "$(dpkg-deb -f "${debs[0]}" Architecture)" = "$arch"
-            mv "${debs[0]}" "dist/ros-jazzy-${package}_${version}_${arch}.deb"
+            mv "${debs[0]}" "dist/ros-${distro}-${package}_${version}_${arch}.deb"
           done
+          # Verify apt install and ros2 package discovery
           apt-get install -y ./dist/*.deb
           ros2 pkg prefix arc_rqt_plugins
           ros2 pkg prefix arc_rviz_plugins
+          # Artifact name: distro + sanitized branch + UTC+8 timestamp + arch
           branch="$(printf '%s' "${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD)}" | sed -E 's#[^A-Za-z0-9._-]+#-#g; s#^-+##; s#-+$##')"
           timestamp="$(TZ=UTC-8 date +%Y%m%d-%H%M%S)"
-          echo "ARTIFACT_NAME=ros-jazzy-arc_visualization-${branch}-${timestamp}-${arch}" >> "$GITHUB_ENV"
+          echo "ARTIFACT_NAME=ros-${distro}-arc_visualization-${branch}-${timestamp}-${arch}" >> "$GITHUB_ENV"
 
+      # Upload dist/*.deb as single zip artifact
       - name: Upload Debian packages
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: dist/*.deb
           if-no-files-found: error
+
+      # Cloud only: keep latest 5 artifacts per distro and arch, delete rest
+      - name: Prune old artifacts (keep latest 5)
+        if: env.ACT != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DISTRO: ${{ matrix.distro }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["REPO"]
+          distro = os.environ["DISTRO"]
+          arch = os.environ["ARCH"]
+          prefix = f"ros-{distro}-arc_visualization-"
+          suffix = f"-{arch}"
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+
+          # Paginate all non-expired artifacts for this distro and arch
+          artifacts = []
+          page = 1
+          while True:
+              url = f"https://api.github.com/repos/{repo}/actions/artifacts?per_page=100&page={page}"
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req) as resp:
+                  batch = json.loads(resp.read().decode()).get("artifacts", [])
+              if not batch:
+                  break
+              for a in batch:
+                  if not a.get("expired") and a["name"].startswith(prefix) and a["name"].endswith(suffix):
+                      artifacts.append(a)
+              if len(batch) < 100:
+                  break
+              page += 1
+
+          # Sort newest first, delete 6th and older
+          artifacts.sort(key=lambda a: a["created_at"], reverse=True)
+          for old in artifacts[5:]:
+              del_url = f"https://api.github.com/repos/{repo}/actions/artifacts/{old['id']}"
+              req = urllib.request.Request(del_url, headers=headers, method="DELETE")
+              with urllib.request.urlopen(req):
+                  print(f"Deleted old artifact: {old['name']} (id={old['id']})")
+          PY

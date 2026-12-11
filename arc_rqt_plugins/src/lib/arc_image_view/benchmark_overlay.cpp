@@ -176,17 +176,18 @@ void BenchmarkOverlay::draw(QPaintDevice * device) const
   const int pad_x = 10;
   const int pad_y = 8;
   const int margin = 10;
+  const int line_count = static_cast<int>(lines.size());
   const QRect box(
     margin, margin,
     max_width + pad_x * 2,
-    line_height * lines.size() + pad_y * 2);
+    line_height * line_count + pad_y * 2);
 
   painter.setPen(QPen(QColor(255, 255, 255, 56), 1));
   painter.setBrush(QColor(18, 20, 24, 204));
   painter.drawRoundedRect(box, 6, 6);
 
   painter.setPen(QColor(240, 244, 248));
-  for (int i = 0; i < lines.size(); ++i) {
+  for (int i = 0; i < line_count; ++i) {
     const QRect row(
       box.left() + pad_x,
       box.top() + pad_y + i * line_height,

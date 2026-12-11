@@ -1,7 +1,11 @@
 #pragma once
 
 #include "lib/image_processor.h"
+#if __has_include(<rqt_gui_cpp/plugin.hpp>)
+#include <rqt_gui_cpp/plugin.hpp>
+#else
 #include <rqt_gui_cpp/plugin.h>
+#endif
 #include <memory>
 #include <optional>
 #include <QString>
