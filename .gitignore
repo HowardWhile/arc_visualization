@@ -1,3 +1,5 @@
 .vscode/
 .codegraph/
 *.pyc
+*.zip
+dist/
