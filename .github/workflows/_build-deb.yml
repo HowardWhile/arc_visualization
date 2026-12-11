@@ -1,18 +1,21 @@
-name: Build ROS Debian packages
+name: Reusable ROS Debian Build
 
-# Manual trigger only (Actions -> Run workflow or gh workflow run)
+# Shared build core called by manual, nightly, and release workflows
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       distro:
-        description: ROS 2 distro to build
-        type: choice
+        description: ROS 2 distro to build (all, humble, jazzy, lyrical)
+        type: string
         default: all
-        options:
-          - all
-          - humble
-          - jazzy
-          - lyrical
+      channel:
+        description: Optional artifact channel label (empty = sanitized branch name)
+        type: string
+        default: ""
+      keep_count:
+        description: Artifacts to keep per distro and arch (0 = skip pruning)
+        type: number
+        default: 5
 
 permissions:
   contents: read
@@ -83,6 +86,8 @@ jobs:
 
       # Build both .debs, verify install, compute artifact name
       - name: Build and verify Debian packages
+        env:
+          CHANNEL: ${{ inputs.channel }}
         run: |
           set -eo pipefail
           distro="${{ matrix.distro }}"
@@ -114,10 +119,11 @@ jobs:
           apt-get install -y ./dist/*.deb
           ros2 pkg prefix arc_rqt_plugins
           ros2 pkg prefix arc_rviz_plugins
-          # Artifact name: distro + sanitized branch + UTC+8 timestamp + arch
-          branch="$(printf '%s' "${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD)}" | sed -E 's#[^A-Za-z0-9._-]+#-#g; s#^-+##; s#-+$##')"
+          # Artifact name: distro + channel/branch + UTC+8 timestamp + arch
+          raw_label="${CHANNEL:-${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD)}}"
+          label="$(printf '%s' "$raw_label" | sed -E 's#[^A-Za-z0-9._-]+#-#g; s#^-+##; s#-+$##')"
           timestamp="$(TZ=UTC-8 date +%Y%m%d-%H%M%S)"
-          echo "ARTIFACT_NAME=ros-${distro}-arc_visualization-${branch}-${timestamp}-${arch}" >> "$GITHUB_ENV"
+          echo "ARTIFACT_NAME=ros-${distro}-arc_visualization-${label}-${timestamp}-${arch}" >> "$GITHUB_ENV"
 
       # Upload dist/*.deb as single zip artifact
       - name: Upload Debian packages
@@ -127,14 +133,16 @@ jobs:
           path: dist/*.deb
           if-no-files-found: error
 
-      # Cloud only: keep latest 5 artifacts per distro and arch, delete rest
-      - name: Prune old artifacts (keep latest 5)
-        if: env.ACT != 'true'
+      # Cloud only: keep latest N artifacts per distro, channel, and arch
+      - name: Prune old artifacts
+        if: env.ACT != 'true' && inputs.keep_count > 0
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           DISTRO: ${{ matrix.distro }}
           ARCH: ${{ matrix.arch }}
+          CHANNEL: ${{ inputs.channel }}
+          KEEP_COUNT: ${{ inputs.keep_count }}
         run: |
           python3 - <<'PY'
           import json
@@ -145,7 +153,9 @@ jobs:
           repo = os.environ["REPO"]
           distro = os.environ["DISTRO"]
           arch = os.environ["ARCH"]
-          prefix = f"ros-{distro}-arc_visualization-"
+          channel = os.environ.get("CHANNEL", "")
+          keep = int(os.environ["KEEP_COUNT"])
+          prefix = f"ros-{distro}-arc_visualization-{channel}-" if channel else f"ros-{distro}-arc_visualization-"
           suffix = f"-{arch}"
           headers = {
               "Authorization": f"Bearer {token}",
@@ -153,7 +163,7 @@ jobs:
               "X-GitHub-Api-Version": "2022-11-28",
           }
 
-          # Paginate all non-expired artifacts for this distro and arch
+          # Paginate matching non-expired artifacts
           artifacts = []
           page = 1
           while True:
@@ -164,15 +174,20 @@ jobs:
               if not batch:
                   break
               for a in batch:
-                  if not a.get("expired") and a["name"].startswith(prefix) and a["name"].endswith(suffix):
-                      artifacts.append(a)
+                  name = a["name"]
+                  if a.get("expired") or not (name.startswith(prefix) and name.endswith(suffix)):
+                      continue
+                  # Manual channel skips nightly artifacts so pools stay independent
+                  if not channel and f"ros-{distro}-arc_visualization-nightly-" in name:
+                      continue
+                  artifacts.append(a)
               if len(batch) < 100:
                   break
               page += 1
 
-          # Sort newest first, delete 6th and older
+          # Sort newest first, delete beyond keep_count
           artifacts.sort(key=lambda a: a["created_at"], reverse=True)
-          for old in artifacts[5:]:
+          for old in artifacts[keep:]:
               del_url = f"https://api.github.com/repos/{repo}/actions/artifacts/{old['id']}"
               req = urllib.request.Request(del_url, headers=headers, method="DELETE")
               with urllib.request.urlopen(req):

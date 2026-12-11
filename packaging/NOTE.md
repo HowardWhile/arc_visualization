@@ -1,6 +1,6 @@
 # Local Debian Packaging with `gh act`
 
-使用 `nektos/gh-act` 在本機透過 Docker 直接執行 `.github/workflows/build-deb.yml`，驗證 ROS 2 Jazzy 的 `amd64` 與 `arm64` `.deb` 打包流程。
+使用 `nektos/gh-act` 在本機透過 Docker 直接執行 `.github/workflows/deb-manual.yml`（呼叫共用核心 `_build-deb.yml`），驗證 ROS 2 `humble`／`jazzy`／`lyrical` 的 `amd64` 與 `arm64` `.deb` 打包流程。
 
 ## 1. 環境需求
 
@@ -21,7 +21,8 @@ gh extension install https://github.com/nektos/gh-act
 
 ```bash
 time gh act workflow_dispatch \
-  -W .github/workflows/build-deb.yml \
+  -W .github/workflows/deb-manual.yml \
+  --input distro=jazzy \
   --matrix arch:amd64 \
   --pull=false \
   --artifact-server-path ./dist
@@ -31,7 +32,8 @@ time gh act workflow_dispatch \
 
 ```bash
 time gh act workflow_dispatch \
-  -W .github/workflows/build-deb.yml \
+  -W .github/workflows/deb-manual.yml \
+  --input distro=jazzy \
   --matrix arch:arm64 \
   -P ubuntu-24.04-arm=catthehacker/ubuntu:act-24.04 \
   --container-architecture linux/arm64 \
