@@ -6,11 +6,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
 
 find_package(ament_cmake REQUIRED)
-find_package(Qt5 REQUIRED COMPONENTS Widgets)
 find_package(cv_bridge REQUIRED)
 find_package(compressed_depth_image_transport REQUIRED)
 # Jazzy 4.0.x installs codec headers/libraries without CMake target exports.
-find_path(COMPRESSED_DEPTH_INCLUDE_DIR compressed_depth_image_transport/codec.hpp
+find_path(COMPRESSED_DEPTH_INCLUDE_DIR
+  NAMES compressed_depth_image_transport/codec.hpp compressed_depth_image_transport/codec.h
   HINTS "${compressed_depth_image_transport_DIR}/../../../include" REQUIRED)
 find_library(COMPRESSED_DEPTH_LIBRARY compressed_depth_image_transport
   HINTS "${compressed_depth_image_transport_DIR}/../../../lib" REQUIRED)
@@ -23,13 +23,27 @@ find_package(rviz_ogre_vendor REQUIRED)
 find_package(rviz_rendering REQUIRED)
 find_package(sensor_msgs REQUIRED)
 
-get_filename_component(OGRE_INCLUDE_PARENT_DIR "${OGRE_INCLUDE_DIRS}" DIRECTORY)
+if(TARGET Qt6::Widgets OR "$ENV{ROS_DISTRO}" STREQUAL "lyrical")
+  find_package(Qt6 REQUIRED COMPONENTS Widgets)
+  set(QT_PACKAGE Qt6)
+  set(QT_WIDGETS_TARGET Qt6::Widgets)
+  qt6_wrap_cpp(display_moc_files
+    src/camera_info_display.h
+    src/depth_view_display.h
+    src/tf_trajectory_display.h
+  )
+else()
+  find_package(Qt5 REQUIRED COMPONENTS Widgets)
+  set(QT_PACKAGE Qt5)
+  set(QT_WIDGETS_TARGET Qt5::Widgets)
+  qt5_wrap_cpp(display_moc_files
+    src/camera_info_display.h
+    src/depth_view_display.h
+    src/tf_trajectory_display.h
+  )
+endif()
 
-qt5_wrap_cpp(display_moc_files
-  src/camera_info_display.h
-  src/depth_view_display.h
-  src/tf_trajectory_display.h
-)
+get_filename_component(OGRE_INCLUDE_PARENT_DIR "${OGRE_INCLUDE_DIRS}" DIRECTORY)
 
 add_library(${PROJECT_NAME}_display_plugins SHARED
   src/camera_info_display.cpp
@@ -44,21 +58,16 @@ target_include_directories(${PROJECT_NAME}_display_plugins PUBLIC
   ${OGRE_INCLUDE_PARENT_DIR}
 )
 target_link_libraries(${PROJECT_NAME}_display_plugins PUBLIC
-  Qt5::Widgets
+  ${QT_WIDGETS_TARGET}
+  cv_bridge::cv_bridge
+  ${geometry_msgs_TARGETS}
+  image_geometry::image_geometry
+  pluginlib::pluginlib
+  rclcpp::rclcpp
   rviz_common::rviz_common
   rviz_ogre_vendor::OgreMain
   rviz_rendering::rviz_rendering
-)
-ament_target_dependencies(${PROJECT_NAME}_display_plugins PUBLIC
-  cv_bridge
-  geometry_msgs
-  image_geometry
-  pluginlib
-  rclcpp
-  rviz_common
-  rviz_ogre_vendor
-  rviz_rendering
-  sensor_msgs
+  ${sensor_msgs_TARGETS}
 )
 
 pluginlib_export_plugin_description_file(rviz_common plugin_description.xml)
@@ -73,15 +82,19 @@ install(DIRECTORY src/ DESTINATION include/${PROJECT_NAME}
   FILES_MATCHING PATTERN "*.h"
 )
 ament_export_targets(${PROJECT_NAME}_display_plugins HAS_LIBRARY_TARGET)
-ament_export_dependencies(cv_bridge geometry_msgs image_geometry pluginlib rclcpp rviz_common rviz_ogre_vendor rviz_rendering sensor_msgs Qt5)
+ament_export_dependencies(cv_bridge geometry_msgs image_geometry pluginlib rclcpp rviz_common rviz_ogre_vendor rviz_rendering sensor_msgs ${QT_PACKAGE})
+
 add_library(depth_view_processor STATIC src/depth_view_processor.cpp)
 set_target_properties(depth_view_processor PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(depth_view_processor PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
   ${OpenCV_INCLUDE_DIRS} ${COMPRESSED_DEPTH_INCLUDE_DIR})
-ament_target_dependencies(depth_view_processor sensor_msgs cv_bridge image_geometry compressed_depth_image_transport)
-target_link_libraries(depth_view_processor ${OpenCV_LIBS})
+target_link_libraries(depth_view_processor PUBLIC
+  ${OpenCV_LIBS}
+  ${sensor_msgs_TARGETS}
+  cv_bridge::cv_bridge
+  image_geometry::image_geometry)
 
 target_link_libraries(${PROJECT_NAME}_display_plugins PRIVATE depth_view_processor)
 
@@ -93,8 +106,13 @@ if(BUILD_TESTING)
   target_link_libraries(depth_view_processor_test depth_view_processor ${COMPRESSED_DEPTH_LIBRARY})
   ament_add_gtest(depth_view_integration_test test/depth_view_integration_test.cpp TIMEOUT 90)
   target_include_directories(depth_view_integration_test PRIVATE ${COMPRESSED_DEPTH_INCLUDE_DIR} ${OGRE_INCLUDE_DIRS} ${OGRE_INCLUDE_PARENT_DIR})
-  ament_target_dependencies(depth_view_integration_test rclcpp rviz_common rviz_rendering rviz_ogre_vendor)
-  target_link_libraries(depth_view_integration_test rviz_common::rviz_common rviz_rendering::rviz_rendering
-    Qt5::Widgets rviz_ogre_vendor::OgreMain depth_view_processor ${COMPRESSED_DEPTH_LIBRARY})
+  target_link_libraries(depth_view_integration_test
+    rclcpp::rclcpp
+    rviz_common::rviz_common
+    rviz_rendering::rviz_rendering
+    ${QT_WIDGETS_TARGET}
+    rviz_ogre_vendor::OgreMain
+    depth_view_processor
+    ${COMPRESSED_DEPTH_LIBRARY})
 endif()
 ament_package()

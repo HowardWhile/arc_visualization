@@ -7,9 +7,21 @@
 #include <cstring>
 #include <sstream>
 #include <opencv2/imgcodecs.hpp>
+#if __has_include(<compressed_depth_image_transport/compression_common.hpp>)
 #include <compressed_depth_image_transport/compression_common.hpp>
+#else
+#include <compressed_depth_image_transport/compression_common.h>
+#endif
+#if __has_include(<cv_bridge/cv_bridge.hpp>)
 #include <cv_bridge/cv_bridge.hpp>
+#else
+#include <cv_bridge/cv_bridge.h>
+#endif
+#if __has_include(<image_geometry/pinhole_camera_model.hpp>)
 #include <image_geometry/pinhole_camera_model.hpp>
+#else
+#include <image_geometry/pinhole_camera_model.h>
+#endif
 
 namespace arc_rviz_plugins
 {

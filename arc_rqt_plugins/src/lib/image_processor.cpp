@@ -8,9 +8,21 @@
 #include <sstream>
 #include <utility>
 #include <vector>
+#if __has_include(<cv_bridge/cv_bridge.hpp>)
 #include <cv_bridge/cv_bridge.hpp>
+#else
+#include <cv_bridge/cv_bridge.h>
+#endif
+#if __has_include(<compressed_depth_image_transport/codec.hpp>)
 #include <compressed_depth_image_transport/codec.hpp>
+#else
+#include <compressed_depth_image_transport/codec.h>
+#endif
+#if __has_include(<compressed_depth_image_transport/compression_common.hpp>)
 #include <compressed_depth_image_transport/compression_common.hpp>
+#else
+#include <compressed_depth_image_transport/compression_common.h>
+#endif
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
