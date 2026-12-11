@@ -76,7 +76,7 @@ jobs:
           echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential debhelper dh-python fakeroot python3-bloom python3-rosdep
+            build-essential debhelper dh-python fakeroot nodejs python3-bloom python3-rosdep
           if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then
             rosdep init
           fi
