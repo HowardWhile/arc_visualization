@@ -1,0 +1,71 @@
+name: Build ROS Jazzy Debian packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }} packages
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ros:jazzy-ros-base-noble
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packaging tools and dependencies
+        run: |
+          set -eo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential debhelper dh-python fakeroot python3-bloom python3-rosdep
+          if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then
+            rosdep init
+          fi
+          rosdep update --rosdistro jazzy
+          rosdep install --from-paths arc_rqt_plugins arc_rviz_plugins \
+            --ignore-src --rosdistro jazzy -y
+
+      - name: Build and verify Debian packages
+        run: |
+          set -eo pipefail
+          source /opt/ros/jazzy/setup.bash
+          arch="$(dpkg --print-architecture)"
+          test "$arch" = "${{ matrix.arch }}"
+          mkdir -p dist
+          for package in arc_rqt_plugins arc_rviz_plugins; do
+            (
+              cd "$package"
+              bloom-generate rosdebian --os-name ubuntu --os-version noble --ros-distro jazzy
+              DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -b -us -uc
+            )
+            version="$(python3 -c 'import sys, xml.etree.ElementTree as ET; print(ET.parse(sys.argv[1]).getroot().findtext("version"))' "$package/package.xml")"
+            debs=(ros-jazzy-"${package//_/-}"_*_"$arch".deb)
+            test "${#debs[@]}" -eq 1
+            test -f "${debs[0]}"
+            test "$(dpkg-deb -f "${debs[0]}" Package)" = "ros-jazzy-${package//_/-}"
+            test "$(dpkg-deb -f "${debs[0]}" Architecture)" = "$arch"
+            mv "${debs[0]}" "dist/ros-jazzy-${package}_${version}_${arch}.deb"
+          done
+          apt-get install -y ./dist/*.deb
+          ros2 pkg prefix arc_rqt_plugins
+          ros2 pkg prefix arc_rviz_plugins
+
+      - name: Upload Debian packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: ros-jazzy-deb-${{ matrix.arch }}
+          path: dist/*.deb
+          if-no-files-found: error
