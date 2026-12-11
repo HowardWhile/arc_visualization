@@ -20,7 +20,7 @@ gh extension install https://github.com/nektos/gh-act
 ### `amd64`
 
 ```bash
-gh act workflow_dispatch \
+time gh act workflow_dispatch \
   -W .github/workflows/build-deb.yml \
   --matrix arch:amd64 \
   --pull=false \
@@ -30,7 +30,7 @@ gh act workflow_dispatch \
 ### `arm64`
 
 ```bash
-gh act workflow_dispatch \
+time gh act workflow_dispatch \
   -W .github/workflows/build-deb.yml \
   --matrix arch:arm64 \
   -P ubuntu-24.04-arm=catthehacker/ubuntu:act-24.04 \
@@ -40,29 +40,6 @@ gh act workflow_dispatch \
   --artifact-server-path ./dist
 ```
 
-### 同時編譯 `amd64` 與 `arm64`
-
-`act` 的 `--container-architecture` 為全域參數，平行執行時需分開啟動並指定不同 `--artifact-server-port`（兩者 artifact 名稱不同，共用 `./dist` 不會互蓋）：
-
-```bash
-gh act workflow_dispatch \
-  -W .github/workflows/build-deb.yml \
-  --matrix arch:amd64 \
-  --pull=false \
-  --artifact-server-port 34567 \
-  --artifact-server-path ./dist &
-
-gh act workflow_dispatch \
-  -W .github/workflows/build-deb.yml \
-  --matrix arch:arm64 \
-  -P ubuntu-24.04-arm=catthehacker/ubuntu:act-24.04 \
-  --container-architecture linux/arm64 \
-  --pull=false \
-  --artifact-server-port 34568 \
-  --artifact-server-path ./dist &
-
-wait
-```
 
 ## 3. 產物位置與清理
 
