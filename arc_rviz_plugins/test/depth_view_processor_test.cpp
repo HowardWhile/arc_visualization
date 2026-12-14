@@ -3,6 +3,7 @@
 #include <future>
 #include <compressed_depth_image_transport/codec.hpp>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 #include <cv_bridge/cv_bridge.hpp>
 
 using arc_rviz_plugins::DepthViewProcessor;
@@ -79,7 +80,7 @@ TEST(DepthView, UsesNearestRgbAndFallsBackOutsideTolerance)
   processor.depth(image(cv::Mat(1, 2, CV_32FC1, cv::Scalar(0.5)), "32FC1", 4));
   result = processor.processLatest();
   EXPECT_FALSE(result->color_status.empty());
-  EXPECT_GT(result->points[0].b, result->points[0].r);
+  EXPECT_GT(result->points[0].r, result->points[0].b);
 }
 
 TEST(DepthView, DecodesOfficialCompressedDepthWithoutTopicHints)
@@ -145,14 +146,26 @@ TEST(DepthView, ColorToggleAndSizeMismatchFallBackToFixedDepthColors)
   processor.depth(image((cv::Mat_<float>(1, 2) << 0.5, 6), "32FC1"));
   auto result = processor.processLatest(); ASSERT_TRUE(result);
   EXPECT_NE(result->color_status.find("dimensions"), std::string::npos);
-  EXPECT_FLOAT_EQ(result->points[1].r, 1); EXPECT_FLOAT_EQ(result->points[1].b, 0);
+  EXPECT_GT(result->points[0].r, result->points[0].b);
+  EXPECT_GT(result->points[1].b, result->points[1].r);
   DepthViewProcessor::Settings settings; settings.use_color = false; settings.color_min = 1; settings.color_max = 2;
   processor.configure(settings);
   processor.color(image(cv::Mat(1, 2, CV_8UC3, cv::Scalar(0, 255, 0)), "rgb8"));
   processor.depth(image((cv::Mat_<float>(1, 2) << 0.5, 6), "32FC1"));
   result = processor.processLatest();
   ASSERT_EQ(result->points.size(), 2u);
-  EXPECT_FLOAT_EQ(result->points[0].b, 1); EXPECT_FLOAT_EQ(result->points[1].r, 1);
+  cv::Mat endpoints(1, 2, CV_8UC1);
+  endpoints.at<uint8_t>(0, 0) = 255; endpoints.at<uint8_t>(0, 1) = 0;
+  cv::Mat mapped;
+  cv::applyColorMap(endpoints, mapped, cv::COLORMAP_TURBO);
+  const cv::Vec3b near_bgr = mapped.at<cv::Vec3b>(0, 0);
+  const cv::Vec3b far_bgr = mapped.at<cv::Vec3b>(0, 1);
+  EXPECT_FLOAT_EQ(result->points[0].r, near_bgr[2] / 255.0f);
+  EXPECT_FLOAT_EQ(result->points[0].g, near_bgr[1] / 255.0f);
+  EXPECT_FLOAT_EQ(result->points[0].b, near_bgr[0] / 255.0f);
+  EXPECT_FLOAT_EQ(result->points[1].r, far_bgr[2] / 255.0f);
+  EXPECT_FLOAT_EQ(result->points[1].g, far_bgr[1] / 255.0f);
+  EXPECT_FLOAT_EQ(result->points[1].b, far_bgr[0] / 255.0f);
 }
 TEST(DepthView, CompressedRgbUsesActualPixelsAndRejectsMismatchedCodec)
 {
@@ -169,7 +182,7 @@ TEST(DepthView, CompressedRgbUsesActualPixelsAndRejectsMismatchedCodec)
   compressed->format = "rgb8; jpeg compressed bgr8"; processor.color(compressed);
   processor.depth(image(cv::Mat(1, 2, CV_32FC1, cv::Scalar(1)), "32FC1"));
   result = processor.processLatest(); EXPECT_FALSE(result->color_status.empty());
-  EXPECT_GT(result->points[0].b, result->points[0].r);
+  EXPECT_GT(result->points[0].g, 0.0f);
 }
 TEST(DepthView, MalformedCompressedDepthIsRejectedAndSkippedFramesAreNotDecoded)
 {
