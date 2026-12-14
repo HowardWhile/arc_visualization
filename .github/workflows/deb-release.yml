@@ -9,12 +9,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to build (leave empty to auto-detect latest v* tag)
+        description: '留空使用最新 v* tag，或填入既有 tag（https://github.com/HowardWhile/arc_visualization/tags）'
         type: string
         required: false
         default: ""
       publish_release:
-        description: Upload zip archives and update GitHub Release
+        description: 發布 Release
         type: boolean
         default: false
 
