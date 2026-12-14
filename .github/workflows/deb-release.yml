@@ -1,0 +1,127 @@
+name: Release ROS Debian Packages
+
+# Triggered automatically when a v* tag is pushed; also supports manual re-run for an existing tag
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build and publish (leave empty to auto-detect latest v* tag)
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write # Create/update GitHub Releases and upload assets
+  actions: write # Required by _build-deb.yml
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Resolve and verify release tag
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -eo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_TAG" ]; then
+              tag="$INPUT_TAG"
+              gh api "repos/${REPO}/git/ref/tags/${tag}" >/dev/null
+            else
+              tag="$(git ls-remote --tags --refs --sort=-v:refname \
+                "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "v*" \
+                | head -n 1 | sed 's#.*refs/tags/##')"
+              if [ -z "$tag" ]; then
+                echo "No v* tags found in ${REPO}." >&2
+                exit 1
+              fi
+            fi
+          else
+            tag="$REF_NAME"
+          fi
+          echo "Resolved release tag: ${tag}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+  deb:
+    needs: prepare
+    uses: ./.github/workflows/_build-deb.yml
+    with:
+      distro: all
+      channel: release
+      keep_count: 0
+      ref: ${{ needs.prepare.outputs.tag }}
+
+  release:
+    needs: [prepare, deb]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout tag for RELEASE_NOTES.md
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Download built Debian packages
+        uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+
+      - name: Package release zip archives
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -eo pipefail
+          out_dir="$PWD/release-assets"
+          mkdir -p "$out_dir"
+          for dir in artifacts/ros-*-arc_visualization-release-*; do
+            [ -d "$dir" ] || continue
+            base="$(basename "$dir")"
+            # Artifact name: ros-<distro>-arc_visualization-release-<timestamp>-<arch>
+            distro="$(printf '%s' "$base" | sed -E 's/^ros-([^-]+)-arc_visualization-release-.+$/\1/')"
+            arch="${base##*-}"
+            zip_name="ros-${distro}-arc_visualization-${TAG}-${arch}.zip"
+            (cd "$dir" && zip -j "${out_dir}/${zip_name}" ./*.deb)
+          done
+          ls -la "$out_dir"
+          count="$(find "$out_dir" -maxdepth 1 -name '*.zip' | wc -l)"
+          echo "Packaged ${count} release archive(s)."
+          test "$count" -eq 6
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -eo pipefail
+          prerelease_flag=()
+          if [[ "$TAG" == *-* ]]; then
+            prerelease_flag=(--prerelease)
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/*.zip --clobber
+            if [ -s RELEASE_NOTES.md ]; then
+              gh release edit "$TAG" --notes-file RELEASE_NOTES.md
+            fi
+          else
+            if [ -s RELEASE_NOTES.md ]; then
+              gh release create "$TAG" release-assets/*.zip \
+                --title "$TAG" \
+                --notes-file RELEASE_NOTES.md \
+                "${prerelease_flag[@]}"
+            else
+              gh release create "$TAG" release-assets/*.zip \
+                --title "$TAG" \
+                --generate-notes \
+                "${prerelease_flag[@]}"
+            fi
+          fi
