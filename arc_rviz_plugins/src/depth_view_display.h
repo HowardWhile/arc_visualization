@@ -31,6 +31,7 @@ protected:
   void update(float wall_dt, float ros_dt) override;
   void fixedFrameChanged() override;
 private Q_SLOTS:
+  void updateUseColor();
   void updateSubscriptions();
   void updateSettings();
   void updatePointSize();
@@ -45,6 +46,7 @@ private:
   void discover();
   void stopWorker();
   void clearCloud();
+  void updateColorOptionVisibility();
   void subscribeImage(size_t index, ImageTopicProperty * topic);
   rclcpp::QoS qos(size_t index) const;
   std::shared_ptr<DepthViewProcessor> processor_;

@@ -87,11 +87,14 @@ namespace arc_rviz_plugins
       const QString& default_value,
       const QString& description,
       rviz_common::properties::Property* parent,
-      const char* changed_slot);
+      const char* changed_slot,
+      QObject* receiver = nullptr);
 
     void initialize(rviz_common::ros_integration::RosNodeAbstractionIface::WeakPtr rviz_ros_node);
 
     std::string getTopicStd() const;
+
+    QVariant getViewData(int column, int role) const override;
 
   private:
     void fillTopicList();
