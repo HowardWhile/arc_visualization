@@ -22,8 +22,8 @@ Options:
   -h, --help        Show this help message.
 
 Examples:
-  wget -qO- https://raw.githubusercontent.com/HowardWhile/arc_visualization/develop/scripts/install-arc-visualization.sh | bash
-  wget -qO- https://raw.githubusercontent.com/HowardWhile/arc_visualization/develop/scripts/install-arc-visualization.sh | bash -s -- --distro jazzy
+  wget -qO- https://raw.githubusercontent.com/HowardWhile/arc_visualization/master/scripts/install-arc-visualization.sh | bash
+  wget -qO- https://raw.githubusercontent.com/HowardWhile/arc_visualization/master/scripts/install-arc-visualization.sh | bash -s -- --distro jazzy
 EOF
 }
 

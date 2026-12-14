@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### 新增
 
 - **`arc_rqt_plugins`**：新增 `arc_image_view` rqt 外掛與獨立影像檢視器，支援原始與壓縮影像／深度圖（含 `compressedDepth` PNG 與 RVL）、反轉 Turbo 深度著色、互動式色階雙滑桿、旋轉控制、平滑游標縮放、放大像素數值檢視、畫布右鍵另存影像，以及 `--benchmark` 非同步效能測試模式。
@@ -17,7 +19,7 @@
 
 ### 變更
 
-- 將 RViz displays 整理至 `arc_rviz_plugins` 子套件，並將 `arc_rviz_plugins` 與 `arc_rqt_plugins` 版本升級至 `0.1.0`。
+- 將 RViz displays 整理至 `arc_rviz_plugins` 子套件，並將 `arc_rviz_plugins` 與 `arc_rqt_plugins` 版本升級至 `0.2.0`。
 - **`arc_rviz_plugins`（`CameraInfo`）**：改由 DDS topic 型別自動探索影像訂閱、改用 5 秒滑動視窗統計接收頻率，並強化訂閱狀態與錯誤回報。
 - **`arc_rviz_plugins`（`DepthView`）**：
   - 深度著色改用與 `arc_image_view` 一致的反轉 Turbo colormap（近暖遠冷）。
@@ -33,3 +35,6 @@
 
 - **`arc_rqt_plugins`**：改善深度與灰階影像顯示穩定度，並修正 perspective 模式保存問題。
 - **跨版本相容性**：補齊 Humble、Jazzy（Qt5）與 Lyrical（Qt6）的 CMake 與 C++ 相容性修正。
+
+[Unreleased]: https://github.com/HowardWhile/arc_visualization/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/HowardWhile/arc_visualization/releases/tag/v0.2.0
