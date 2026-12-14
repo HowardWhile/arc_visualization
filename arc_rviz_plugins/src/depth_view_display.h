@@ -45,6 +45,7 @@ private:
   void discover();
   void stopWorker();
   void clearCloud();
+  void updateColorOptionVisibility();
   void subscribeImage(size_t index, ImageTopicProperty * topic);
   rclcpp::QoS qos(size_t index) const;
   std::shared_ptr<DepthViewProcessor> processor_;

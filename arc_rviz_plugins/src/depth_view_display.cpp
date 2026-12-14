@@ -2,6 +2,7 @@
 #include "camera_info_display.h"
 
 #include <OgreSceneNode.h>
+#include <QColor>
 #include <cmath>
 #include <pluginlib/class_list_macros.hpp>
 #include <rviz_common/display_context.hpp>
@@ -10,20 +11,36 @@
 namespace arc_rviz_plugins
 {
 namespace properties = rviz_common::properties;
+namespace
+{
+class PlaceholderRosTopicProperty : public properties::RosTopicProperty
+{
+public:
+  using properties::RosTopicProperty::RosTopicProperty;
+  QVariant getViewData(int column, int role) const override
+  {
+    if (column == 1 && getTopicStd().empty()) {
+      if (role == Qt::DisplayRole) { return QStringLiteral("<select topic>"); }
+      if (role == Qt::ForegroundRole) { return QColor(Qt::gray); }
+    }
+    return properties::RosTopicProperty::getViewData(column, role);
+  }
+};
+}  // namespace
 DepthViewDisplay::DepthViewDisplay()
 : processor_(std::make_shared<DepthViewProcessor>())
 {
   depth_topic_ = new ImageTopicProperty("Depth Topic", "", "Rectified depth Image or CompressedImage; ROS graph determines type.", this, SLOT(updateSubscriptions()));
-  use_color_ = new properties::BoolProperty("Use Color Image", true, "Use aligned RGB when available; otherwise use depth colors.", this, SLOT(updateSubscriptions()));
-  color_topic_ = new ImageTopicProperty("Color Topic", "", "RGB image already aligned to the depth image.", this, SLOT(updateSubscriptions()));
-  info_topic_ = new properties::RosTopicProperty("CameraInfo Topic", "", "sensor_msgs/msg/CameraInfo", "Calibration for rectified depth; P, ROI and binning determine projection.", this, SLOT(updateSubscriptions()));
+  info_topic_ = new PlaceholderRosTopicProperty("Depth CameraInfo Topic", "", "sensor_msgs/msg/CameraInfo", "CameraInfo for the depth image; P, ROI and binning determine projection.", this, SLOT(updateSubscriptions()));
+  use_color_ = new properties::BoolProperty("Use Color Image", false, "Use aligned RGB when available; otherwise use depth colors.", this, SLOT(updateSubscriptions()));
+  color_topic_ = new ImageTopicProperty("Color Topic", "", "RGB image already aligned to the depth image.", use_color_, SLOT(updateSubscriptions()), this);
+  tolerance_ = new properties::FloatProperty("Color Time Tolerance (s)", 0.1, "Maximum timestamp difference; never wait for RGB.", use_color_, SLOT(updateSettings()), this);
+  color_min_ = new properties::FloatProperty("Color Min Depth (m)", 0, "Near endpoint of reversed Turbo colormap; does not filter points.", this, SLOT(updateSettings()));
+  color_max_ = new properties::FloatProperty("Color Max Depth (m)", 5, "Far endpoint of reversed Turbo colormap; does not filter points.", this, SLOT(updateSettings()));
   every_n_ = new properties::IntProperty("Process Every N Frames", 1, "Process frame N, 2N, ...; skipped depth frames are not decoded.", this, SLOT(updateSettings()));
   stride_ = new properties::IntProperty("Pixel Stride", 1, "Sample every Nth pixel in both dimensions.", this, SLOT(updateSettings()));
   max_depth_ = new properties::FloatProperty("Max Depth (m)", 0, "Maximum optical Z; 0 disables filtering.", this, SLOT(updateSettings()));
   point_size_ = new properties::FloatProperty("Point Size (px)", 3, "Points size in screen pixels, subject to GPU support.", this, SLOT(updatePointSize()));
-  tolerance_ = new properties::FloatProperty("Color Time Tolerance (s)", 0.1, "Maximum timestamp difference; never wait for RGB.", this, SLOT(updateSettings()));
-  color_min_ = new properties::FloatProperty("Color Min Depth (m)", 0, "Blue endpoint; does not filter points.", this, SLOT(updateSettings()));
-  color_max_ = new properties::FloatProperty("Color Max Depth (m)", 5, "Red endpoint; does not filter points.", this, SLOT(updateSettings()));
   every_n_->setMin(1); stride_->setMin(1);
   for (auto * property : {max_depth_, tolerance_, color_min_, color_max_}) { property->setMin(0); }
   point_size_->setMin(1);
@@ -35,6 +52,7 @@ DepthViewDisplay::DepthViewDisplay()
     input.durability = new properties::EnumProperty("Durability", "Volatile", "Subscription durability.", topics[i], SLOT(updateSubscriptions()), this);
     input.durability->addOption("Volatile", 0); input.durability->addOption("Transient Local", 1);
   }
+  updateColorOptionVisibility();
 }
 DepthViewDisplay::~DepthViewDisplay()
 {
@@ -124,6 +142,14 @@ void DepthViewDisplay::updatePointSize()
   deleteStatus("Point Size");
   queueRender();
 }
+void DepthViewDisplay::updateColorOptionVisibility()
+{
+  const bool use_color = use_color_->getBool();
+  color_topic_->setHidden(!use_color);
+  tolerance_->setHidden(!use_color);
+  color_min_->setHidden(use_color);
+  color_max_->setHidden(use_color);
+}
 void DepthViewDisplay::updateSubscriptions()
 {
   stopWorker();
@@ -131,8 +157,8 @@ void DepthViewDisplay::updateSubscriptions()
   // Old callbacks retain only their old processor, never the display or the new stream.
   processor_ = std::make_shared<DepthViewProcessor>();
   updateSettings();
-  color_topic_->setHidden(!use_color_->getBool());
-  deleteStatus("Depth Topic"); deleteStatus("Color Topic"); deleteStatus("CameraInfo Topic");
+  updateColorOptionVisibility();
+  deleteStatus("Depth Topic"); deleteStatus("Color Topic"); deleteStatus("Depth CameraInfo Topic");
   if (!context_ || !isEnabled()) { return; }
   discover();
 }
@@ -186,21 +212,21 @@ void DepthViewDisplay::discover()
     if (!node_interface) { throw std::runtime_error("ROS node unavailable"); }
     const auto node = node_interface->get_raw_node();
     const auto name = info_topic_->getTopicStd();
-    if (name.empty()) { throw std::runtime_error("No CameraInfo topic selected"); }
+    if (name.empty()) { throw std::runtime_error("No Depth CameraInfo topic selected"); }
     const auto resolved = node->get_node_topics_interface()->resolve_topic_name(name);
     const auto topics = node->get_topic_names_and_types();
     const auto entry = topics.find(resolved);
     if (entry == topics.end() || entry->second.empty()) {
-      setStatus(properties::StatusProperty::Warn, "CameraInfo Topic", "Waiting for topic type from ROS graph"); return;
+      setStatus(properties::StatusProperty::Warn, "Depth CameraInfo Topic", "Waiting for topic type from ROS graph"); return;
     }
     if (entry->second.size() != 1 || entry->second.front() != "sensor_msgs/msg/CameraInfo") {
-      throw std::runtime_error("CameraInfo topic must have exactly one CameraInfo type");
+      throw std::runtime_error("Depth CameraInfo topic must have exactly one CameraInfo type");
     }
     const auto processor = processor_;
     inputs_[2].subscription = node->create_subscription<sensor_msgs::msg::CameraInfo>(name, qos(2),
       [processor](sensor_msgs::msg::CameraInfo::ConstSharedPtr info) { processor->cameraInfo(info); });
-    setStatus(properties::StatusProperty::Ok, "CameraInfo Topic", "Subscribed");
-  } catch (const std::exception & e) { setStatus(properties::StatusProperty::Error, "CameraInfo Topic", e.what()); }
+    setStatus(properties::StatusProperty::Ok, "Depth CameraInfo Topic", "Subscribed");
+  } catch (const std::exception & e) { setStatus(properties::StatusProperty::Error, "Depth CameraInfo Topic", e.what()); }
 }
 void DepthViewDisplay::update(float, float)
 {

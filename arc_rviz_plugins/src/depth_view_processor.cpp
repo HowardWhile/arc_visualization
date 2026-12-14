@@ -1,12 +1,14 @@
 #include "depth_view_processor.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <cstring>
 #include <sstream>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 #if __has_include(<compressed_depth_image_transport/compression_common.hpp>)
 #include <compressed_depth_image_transport/compression_common.hpp>
 #else
@@ -27,6 +29,25 @@ namespace arc_rviz_plugins
 {
 namespace
 {
+// Match arc_image_view's reversed Turbo depth colormap (near = warm, far = cool).
+const std::array<std::array<float, 3>, 256> & depthRgbLut()
+{
+  static const std::array<std::array<float, 3>, 256> lut = []() {
+    cv::Mat ramp(1, 256, CV_8UC1);
+    for (int i = 0; i < 256; ++i) {
+      ramp.at<uint8_t>(0, i) = static_cast<uint8_t>(255 - i);
+    }
+    cv::Mat mapped;
+    cv::applyColorMap(ramp, mapped, cv::COLORMAP_TURBO);
+    std::array<std::array<float, 3>, 256> colors{};
+    for (int i = 0; i < 256; ++i) {
+      const cv::Vec3b bgr = mapped.at<cv::Vec3b>(0, i);
+      colors[static_cast<size_t>(i)] = {bgr[2] / 255.0f, bgr[1] / 255.0f, bgr[0] / 255.0f};
+    }
+    return colors;
+  }();
+  return lut;
+}
 const std_msgs::msg::Header & header(const DepthViewProcessor::Image & image)
 {
   return std::visit([](const auto & msg) -> const std_msgs::msg::Header & { return msg->header; }, image);
@@ -300,13 +321,17 @@ std::optional<DepthViewProcessor::Result> DepthViewProcessor::processLatest()
     const size_t columns = (static_cast<size_t>(mat.cols) - 1) / settings.stride + 1;
     const size_t rows = (static_cast<size_t>(mat.rows) - 1) / settings.stride + 1;
     result.points.reserve(columns * rows);
+    const auto & lut = depthRgbLut();
+    const double inv_span = 255.0 / (settings.color_max - settings.color_min);
     for (int64_t v = 0; v < mat.rows; v += settings.stride) {
       for (int64_t u = 0; u < mat.cols; u += settings.stride) {
         const float z = mat.type() == CV_16UC1 ? mat.at<uint16_t>(v, u) * 0.001f : mat.at<float>(v, u);
         if (!std::isfinite(z) || z <= 0 || (settings.max_depth > 0 && z > settings.max_depth)) { continue; }
-        const float t = std::clamp((z - settings.color_min) / (settings.color_max - settings.color_min), 0.0, 1.0);
+        const double scaled = (z - settings.color_min) * inv_span;
+        const int level = scaled <= 0.0 ? 0 : scaled >= 255.0 ? 255 : static_cast<int>(scaled + 0.5);
+        const auto & rgb = lut[static_cast<size_t>(level)];
         Point point{static_cast<float>((u - camera.cx()) * z / camera.fx()),
-          static_cast<float>((v - camera.cy()) * z / camera.fy()), z, t, 0, 1 - t};
+          static_cast<float>((v - camera.cy()) * z / camera.fy()), z, rgb[0], rgb[1], rgb[2]};
         if (!color.empty()) {
           const auto pixel = color.at<cv::Vec3b>(v, u);
           point.r = pixel[0] / 255.0f; point.g = pixel[1] / 255.0f; point.b = pixel[2] / 255.0f;

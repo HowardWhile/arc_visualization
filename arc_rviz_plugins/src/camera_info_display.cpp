@@ -40,6 +40,7 @@
 #include <OGRE/OgreMaterialManager.h>
 #include <OGRE/OgreMaterial.h>
 #include <OGRE/OgreBlendMode.h>
+#include <QColor>
 #include <QImage>
 #include <OGRE/OgreHardwarePixelBuffer.h>
 #include <rclcpp/rclcpp.hpp>
@@ -60,9 +61,10 @@ namespace arc_rviz_plugins
     const QString& default_value,
     const QString& description,
     rviz_common::properties::Property* parent,
-    const char* changed_slot)
+    const char* changed_slot,
+    QObject* receiver)
     : rviz_common::properties::EditableEnumProperty(
-        name, default_value, description, parent, changed_slot)
+        name, default_value, description, parent, changed_slot, receiver)
   {
     QObject::connect(
       this,
@@ -82,6 +84,19 @@ namespace arc_rviz_plugins
   std::string ImageTopicProperty::getTopicStd() const
   {
     return getStdString();
+  }
+
+  QVariant ImageTopicProperty::getViewData(int column, int role) const
+  {
+    if (column == 1 && getStdString().empty()) {
+      if (role == Qt::DisplayRole) {
+        return QStringLiteral("<select topic>");
+      }
+      if (role == Qt::ForegroundRole) {
+        return QColor(Qt::gray);
+      }
+    }
+    return rviz_common::properties::EditableEnumProperty::getViewData(column, role);
   }
 
   void ImageTopicProperty::fillTopicList()
