@@ -8,7 +8,7 @@
 ROS 2 發行版（`humble`、`jazzy`、`lyrical`）的最新版本：
 
 ```bash
-wget -qO- https://raw.githubusercontent.com/HowardWhile/arc_visualization/develop/scripts/install-arc-visualization.sh | bash
+wget -qO- https://raw.githubusercontent.com/HowardWhile/arc_visualization/master/scripts/install-arc-visualization.sh | bash
 ```
 
 ## 2. 包含項目
