@@ -31,6 +31,7 @@ protected:
   void update(float wall_dt, float ros_dt) override;
   void fixedFrameChanged() override;
 private Q_SLOTS:
+  void updateUseColor();
   void updateSubscriptions();
   void updateSettings();
   void updatePointSize();

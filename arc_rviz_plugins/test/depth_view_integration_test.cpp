@@ -75,7 +75,9 @@ TEST(DepthViewIntegration, DiscoversActualTypesRendersAndManagesSubscriptions)
   EXPECT_TRUE(color_tolerance->getHidden());
   EXPECT_FALSE(color_min->getHidden());
   EXPECT_FALSE(color_max->getHidden());
+  EXPECT_FALSE(use_color->isExpanded());
   use_color->setValue(true);
+  EXPECT_TRUE(use_color->isExpanded());
   EXPECT_FALSE(color_topic->getHidden());
   EXPECT_FALSE(color_tolerance->getHidden());
   EXPECT_TRUE(color_min->getHidden());
@@ -130,6 +132,7 @@ TEST(DepthViewIntegration, DiscoversActualTypesRendersAndManagesSubscriptions)
   display->subProp("Max Depth (m)")->setValue(1.5);
   ASSERT_TRUE(waitUntil([&] { publish(); return status("Depth").contains("Showing 1 points"); }));
   display->subProp("Use Color Image")->setValue(false);
+  EXPECT_FALSE(use_color->isExpanded());
   EXPECT_TRUE(color_topic->getHidden());
   EXPECT_TRUE(color_tolerance->getHidden());
   EXPECT_FALSE(color_min->getHidden());

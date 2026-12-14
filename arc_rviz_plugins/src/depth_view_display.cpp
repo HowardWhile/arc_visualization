@@ -32,7 +32,7 @@ DepthViewDisplay::DepthViewDisplay()
 {
   depth_topic_ = new ImageTopicProperty("Depth Topic", "", "Rectified depth Image or CompressedImage; ROS graph determines type.", this, SLOT(updateSubscriptions()));
   info_topic_ = new PlaceholderRosTopicProperty("Depth CameraInfo Topic", "", "sensor_msgs/msg/CameraInfo", "CameraInfo for the depth image; P, ROI and binning determine projection.", this, SLOT(updateSubscriptions()));
-  use_color_ = new properties::BoolProperty("Use Color Image", false, "Use aligned RGB when available; otherwise use depth colors.", this, SLOT(updateSubscriptions()));
+  use_color_ = new properties::BoolProperty("Use Color Image", false, "Use aligned RGB when available; otherwise use depth colors.", this, SLOT(updateUseColor()));
   color_topic_ = new ImageTopicProperty("Color Topic", "", "RGB image already aligned to the depth image.", use_color_, SLOT(updateSubscriptions()), this);
   tolerance_ = new properties::FloatProperty("Color Time Tolerance (s)", 0.1, "Maximum timestamp difference; never wait for RGB.", use_color_, SLOT(updateSettings()), this);
   color_min_ = new properties::FloatProperty("Color Min Depth (m)", 0, "Near endpoint of reversed Turbo colormap; does not filter points.", this, SLOT(updateSettings()));
@@ -149,6 +149,15 @@ void DepthViewDisplay::updateColorOptionVisibility()
   tolerance_->setHidden(!use_color);
   color_min_->setHidden(use_color);
   color_max_->setHidden(use_color);
+}
+void DepthViewDisplay::updateUseColor()
+{
+  updateSubscriptions();
+  if (use_color_->getBool()) {
+    use_color_->expand();
+  } else {
+    use_color_->collapse();
+  }
 }
 void DepthViewDisplay::updateSubscriptions()
 {
