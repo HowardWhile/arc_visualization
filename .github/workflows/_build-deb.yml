@@ -16,6 +16,10 @@ on:
         description: Artifacts to keep per distro and arch (0 = skip pruning)
         type: number
         default: 5
+      ref:
+        description: Optional git ref (branch, tag, or SHA) to checkout
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -36,6 +40,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
 
       # Local act lacks bundled node >= 18; skipped on GitHub Cloud
       - name: Install Node.js for local act
