@@ -1,0 +1,26 @@
+name: Manual ROS Debian Build
+
+# Manual trigger only (Actions -> Run workflow or gh workflow run)
+on:
+  workflow_dispatch:
+    inputs:
+      distro:
+        description: ROS 2 distro to build
+        type: choice
+        default: all
+        options:
+          - all
+          - humble
+          - jazzy
+          - lyrical
+
+permissions:
+  contents: read
+  actions: write # Required by _build-deb.yml to prune old artifacts
+
+jobs:
+  deb:
+    uses: ./.github/workflows/_build-deb.yml
+    with:
+      distro: ${{ inputs.distro || 'all' }}
+      keep_count: 5
