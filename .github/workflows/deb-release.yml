@@ -1,6 +1,7 @@
 name: Release ROS Debian Packages
 
-# Triggered automatically when a v* tag is pushed; also supports manual re-run for an existing tag
+# Push v* tag: build, package zips, and publish GitHub Release automatically
+# Manual workflow_dispatch: dry-run by default; enable publish_release to upload to GitHub Release
 on:
   push:
     tags:
@@ -8,10 +9,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to build and publish (leave empty to auto-detect latest v* tag)
+        description: Tag to build (leave empty to auto-detect latest v* tag)
         type: string
         required: false
         default: ""
+      publish_release:
+        description: Upload zip archives and update GitHub Release
+        type: boolean
+        default: false
 
 permissions:
   contents: write # Create/update GitHub Releases and upload assets
@@ -91,12 +96,17 @@ jobs:
             zip_name="ros-${distro}-arc_visualization-${TAG}-${arch}.zip"
             (cd "$dir" && zip -j "${out_dir}/${zip_name}" ./*.deb)
           done
-          ls -la "$out_dir"
+          ls -lh "$out_dir"
+          for z in "$out_dir"/*.zip; do
+            echo "=== $(basename "$z") ==="
+            zipinfo -1 "$z"
+          done
           count="$(find "$out_dir" -maxdepth 1 -name '*.zip' | wc -l)"
           echo "Packaged ${count} release archive(s)."
           test "$count" -eq 6
 
       - name: Publish GitHub Release
+        if: github.event_name != 'workflow_dispatch' || inputs.publish_release == true
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
