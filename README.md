@@ -8,7 +8,7 @@ On Linux `amd64` or `arm64`, download and install the latest release packages fo
 your ROS 2 distribution (`humble`, `jazzy`, or `lyrical`):
 
 ```bash
-wget -qO- https://raw.githubusercontent.com/HowardWhile/arc_visualization/develop/scripts/install-arc-visualization.sh | bash
+wget -qO- https://raw.githubusercontent.com/HowardWhile/arc_visualization/master/scripts/install-arc-visualization.sh | bash
 ```
 
 ## 2. What's included
