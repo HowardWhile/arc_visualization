@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '留空使用最新 v* tag，或填入既有 tag（https://github.com/HowardWhile/arc_visualization/tags）'
+        description: '留空使用最新 v* tag，或填入既有 tag'
         type: string
         required: false
         default: ""
