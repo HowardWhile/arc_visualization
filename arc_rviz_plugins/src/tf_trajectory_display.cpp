@@ -54,7 +54,7 @@ namespace arc_rviz_plugins
     line_width_property_ = new rviz_common::properties::FloatProperty("line_width", 0.01,
                                                    "line width",
                                                    this, SLOT(updateLineWidth()));
-    color_property_ = new rviz_common::properties::ColorProperty("color", QColor(25, 255, 240),
+    color_property_ = new rviz_common::properties::ColorProperty("color", QColor(245, 176, 65),
                                               "color of trajectory",
                                               this, SLOT(updateColor()));
     duration_property_->setMin(0.0);
