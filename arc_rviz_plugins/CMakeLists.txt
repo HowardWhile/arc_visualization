@@ -31,6 +31,8 @@ if(TARGET Qt6::Widgets OR "$ENV{ROS_DISTRO}" STREQUAL "lyrical")
     src/camera_info_display.h
     src/depth_view_display.h
     src/tf_trajectory_display.h
+    src/transform_gizmo_display.h
+    src/transform_gizmo_tool.h
   )
 else()
   find_package(Qt5 REQUIRED COMPONENTS Widgets)
@@ -40,6 +42,8 @@ else()
     src/camera_info_display.h
     src/depth_view_display.h
     src/tf_trajectory_display.h
+    src/transform_gizmo_display.h
+    src/transform_gizmo_tool.h
   )
 endif()
 
@@ -49,6 +53,9 @@ add_library(${PROJECT_NAME}_display_plugins SHARED
   src/camera_info_display.cpp
   src/depth_view_display.cpp
   src/tf_trajectory_display.cpp
+  src/transform_gizmo_visual.cpp
+  src/transform_gizmo_display.cpp
+  src/transform_gizmo_tool.cpp
   ${display_moc_files}
 )
 target_include_directories(${PROJECT_NAME}_display_plugins PUBLIC
@@ -96,7 +103,13 @@ target_link_libraries(depth_view_processor PUBLIC
   cv_bridge::cv_bridge
   image_geometry::image_geometry)
 
-target_link_libraries(${PROJECT_NAME}_display_plugins PRIVATE depth_view_processor)
+target_link_libraries(${PROJECT_NAME}_display_plugins PRIVATE depth_view_processor transform_gizmo_core)
+
+add_library(transform_gizmo_core STATIC src/transform_gizmo_core.cpp)
+set_target_properties(transform_gizmo_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(transform_gizmo_core PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
@@ -104,6 +117,18 @@ if(BUILD_TESTING)
   target_link_libraries(depth_view_benchmark depth_view_processor)
   ament_add_gtest(depth_view_processor_test test/depth_view_processor_test.cpp)
   target_link_libraries(depth_view_processor_test depth_view_processor ${COMPRESSED_DEPTH_LIBRARY})
+  ament_add_gtest(transform_gizmo_core_test test/transform_gizmo_core_test.cpp)
+  target_link_libraries(transform_gizmo_core_test transform_gizmo_core)
+  ament_add_gtest(transform_gizmo_integration_test test/transform_gizmo_integration_test.cpp TIMEOUT 90)
+  target_include_directories(transform_gizmo_integration_test PRIVATE ${OGRE_INCLUDE_DIRS} ${OGRE_INCLUDE_PARENT_DIR})
+  target_link_libraries(transform_gizmo_integration_test
+    ${PROJECT_NAME}_display_plugins
+    rclcpp::rclcpp
+    rviz_common::rviz_common
+    rviz_rendering::rviz_rendering
+    ${QT_WIDGETS_TARGET}
+    rviz_ogre_vendor::OgreMain
+    ${geometry_msgs_TARGETS})
   ament_add_gtest(depth_view_integration_test test/depth_view_integration_test.cpp TIMEOUT 90)
   target_include_directories(depth_view_integration_test PRIVATE ${COMPRESSED_DEPTH_INCLUDE_DIR} ${OGRE_INCLUDE_DIRS} ${OGRE_INCLUDE_PARENT_DIR})
   target_link_libraries(depth_view_integration_test
