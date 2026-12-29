@@ -90,7 +90,7 @@ jobs:
           for dir in artifacts/ros-*-arc_visualization-release-*; do
             [ -d "$dir" ] || continue
             base="$(basename "$dir")"
-            # Artifact name: ros-<distro>-arc_visualization-release-<timestamp>-<arch>
+            # Artifact name: ros-<distro>-arc_visualization-release-<short-sha>-<arch>
             distro="$(printf '%s' "$base" | sed -E 's/^ros-([^-]+)-arc_visualization-release-.+$/\1/')"
             arch="${base##*-}"
             zip_name="ros-${distro}-arc_visualization-${TAG}-${arch}.zip"

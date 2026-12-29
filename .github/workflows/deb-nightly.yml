@@ -12,8 +12,12 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write # Move nightly tag and create/update GitHub Pre-release
   actions: write # Required by _build-deb.yml to prune old artifacts
+
+concurrency:
+  group: deb-nightly
+  cancel-in-progress: false
 
 jobs:
   # Skip nightly build when develop HEAD matches last successful nightly run
@@ -21,6 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       should_build: ${{ steps.diff.outputs.should_build }}
+      head_sha: ${{ steps.diff.outputs.head_sha }}
     steps:
       - name: Check develop updates
         id: diff
@@ -33,12 +38,6 @@ jobs:
           import json
           import os
           import urllib.request
-
-          if os.environ.get("FORCE", "").lower() == "true":
-              print("Force enabled; building.")
-              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-                  f.write("should_build=true\n")
-              raise SystemExit(0)
 
           token = os.environ["GH_TOKEN"]
           repo = os.environ["REPO"]
@@ -54,6 +53,13 @@ jobs:
                   return json.loads(resp.read().decode())
 
           head_sha = get_json(f"https://api.github.com/repos/{repo}/commits/develop")["sha"]
+          if os.environ.get("FORCE", "").lower() == "true":
+              print(f"Force enabled; building develop HEAD={head_sha}.")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write(f"head_sha={head_sha}\n")
+                  f.write("should_build=true\n")
+              raise SystemExit(0)
+
           runs = get_json(
               f"https://api.github.com/repos/{repo}/actions/workflows/deb-nightly.yml/runs"
               "?branch=develop&status=success&per_page=1"
@@ -62,6 +68,7 @@ jobs:
           changed = head_sha != last_sha
           print(f"develop HEAD={head_sha}, last_nightly={last_sha or 'none'}, build={changed}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"head_sha={head_sha}\n")
               f.write(f"should_build={'true' if changed else 'false'}\n")
           PY
 
@@ -73,3 +80,78 @@ jobs:
       distro: all
       channel: nightly
       keep_count: 5
+      ref: ${{ needs.check.outputs.head_sha }}
+
+  release:
+    needs: [check, deb]
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download built Debian packages
+        uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+
+      - name: Package nightly zip archives
+        run: |
+          set -eo pipefail
+          out_dir="$PWD/release-assets"
+          mkdir -p "$out_dir"
+          for dir in artifacts/ros-*-arc_visualization-nightly-*; do
+            [ -d "$dir" ] || continue
+            base="$(basename "$dir")"
+            (cd "$dir" && zip -j "${out_dir}/${base}.zip" ./*.deb)
+          done
+          ls -lh "$out_dir"
+          for z in "$out_dir"/*.zip; do
+            echo "=== $(basename "$z") ==="
+            zipinfo -1 "$z"
+          done
+          count="$(find "$out_dir" -maxdepth 1 -name '*.zip' | wc -l)"
+          echo "Packaged ${count} nightly archive(s)."
+          test "$count" -eq 6
+
+      - name: Move nightly tag and publish Pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.check.outputs.head_sha }}
+          TAG: nightly
+        run: |
+          set -eo pipefail
+          short_sha="${HEAD_SHA:0:7}"
+          built_at="$(TZ=UTC-8 date '+%Y-%m-%d %H:%M:%S UTC+8')"
+          title="Nightly (${short_sha})"
+          notes="$(printf 'Rolling nightly build from `develop` (`%s`).\nBuilt at %s.\n' "$HEAD_SHA" "$built_at")"
+
+          if gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/${TAG}" \
+              -f sha="$HEAD_SHA" \
+              -F force=true >/dev/null
+          else
+            gh api -X POST "repos/${GH_REPO}/git/refs" \
+              -f ref="refs/tags/${TAG}" \
+              -f sha="$HEAD_SHA" >/dev/null
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            existing_assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            gh release upload "$TAG" release-assets/*.zip --clobber
+            gh release edit "$TAG" \
+              --title "$title" \
+              --notes "$notes" \
+              --target "$HEAD_SHA" \
+              --prerelease
+            while IFS= read -r asset; do
+              [ -n "$asset" ] || continue
+              if [ ! -f "release-assets/${asset}" ]; then
+                gh release delete-asset "$TAG" "$asset" --yes
+              fi
+            done <<< "$existing_assets"
+          else
+            gh release create "$TAG" release-assets/*.zip \
+              --title "$title" \
+              --notes "$notes" \
+              --target "$HEAD_SHA" \
+              --prerelease
+          fi
