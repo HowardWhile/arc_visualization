@@ -126,9 +126,9 @@ jobs:
           ros2 pkg prefix arc_rqt_plugins
           ros2 pkg prefix arc_rviz_plugins
           # Artifact name: distro + channel/branch + short commit SHA + arch
-          raw_label="${CHANNEL:-${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD)}}"
+          raw_label="${CHANNEL:-${GITHUB_REF_NAME:-$(git -c safe.directory="$PWD" rev-parse --abbrev-ref HEAD)}}"
           label="$(printf '%s' "$raw_label" | sed -E 's#[^A-Za-z0-9._-]+#-#g; s#^-+##; s#-+$##')"
-          short_sha="$(git rev-parse --short=7 HEAD)"
+          short_sha="$(git -c safe.directory="$PWD" rev-parse --short=7 HEAD)"
           echo "ARTIFACT_NAME=ros-${distro}-arc_visualization-${label}-${short_sha}-${arch}" >> "$GITHUB_ENV"
 
       # Upload dist/*.deb as single zip artifact
