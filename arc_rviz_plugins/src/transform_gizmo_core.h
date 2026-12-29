@@ -122,9 +122,6 @@ enum class GizmoHandle
   TranslatePosX,
   TranslatePosY,
   TranslatePosZ,
-  TranslateNegX,
-  TranslateNegY,
-  TranslateNegZ,
   TranslatePlaneXY,
   TranslatePlaneYZ,
   TranslatePlaneXZ,
@@ -167,8 +164,6 @@ struct GizmoGeometrySpec
   static constexpr double kConeLength = 0.22;
   static constexpr double kConeRadius = 0.075;
   static constexpr double kAxisTotalLength = kShaftLength + kConeLength;
-  static constexpr double kNegConeBase = -0.82;
-  static constexpr double kNegConeTip = -(0.82 + kConeLength);
   static constexpr double kPlaneMin = 0.26;
   static constexpr double kPlaneMax = 0.54;
   static constexpr double kCenterHalfSize = 0.12;

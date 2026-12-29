@@ -84,6 +84,10 @@ TEST(TransformGizmoIntegration, LoadsPluginsSyncsPropertiesAndPublishesSubscribe
 
   // 2. Verify default properties
   EXPECT_EQ(display->subProp("Publish Mode")->getValue().toString(), "On Drag");
+  EXPECT_TRUE(display->subProp("Publish TF")->getValue().toBool());
+  EXPECT_EQ(
+    display->subProp("Publish TF")->subProp("TF Child Frame")->getValue().toString(),
+    "transform_gizmo");
   EXPECT_EQ(display->subProp("Mode")->getValue().toString(), "Translate");
   EXPECT_EQ(display->subProp("Space")->getValue().toString(), "Local");
   EXPECT_FLOAT_EQ(display->subProp("Scale")->getValue().toFloat(), 1.0f);
@@ -281,7 +285,37 @@ TEST(TransformGizmoIntegration, LoadsPluginsSyncsPropertiesAndPublishesSubscribe
     EXPECT_NEAR(received.back().pose.position.x, 3.5, 1e-2);
   }
 
-  // 7. Tool keyboard shortcuts: E (Rotate), W (Translate), L (Local <-> World)
+  // 7. Verify TF broadcast on /tf matches current pose and frame
+  std::mutex tf_rx_mutex;
+  std::optional<geometry_msgs::msg::TransformStamped> received_tf;
+  auto tf_sub = peer->create_subscription<tf2_msgs::msg::TFMessage>(
+    "/tf", rclcpp::QoS(100),
+    [&](const tf2_msgs::msg::TFMessage::SharedPtr msg) {
+      std::lock_guard<std::mutex> lock(tf_rx_mutex);
+      for (const auto & t : msg->transforms) {
+        if (t.child_frame_id == "transform_gizmo") {
+          received_tf = t;
+        }
+      }
+    });
+  ASSERT_TRUE(waitUntil([&]() {
+    spinPeer();
+    std::lock_guard<std::mutex> lock(tf_rx_mutex);
+    return received_tf.has_value();
+  }));
+  {
+    std::lock_guard<std::mutex> lock(tf_rx_mutex);
+    EXPECT_EQ(received_tf->header.frame_id, "map");
+    EXPECT_EQ(received_tf->child_frame_id, "transform_gizmo");
+    EXPECT_NEAR(received_tf->transform.translation.x, 3.5, 1e-2);
+  }
+
+  // Disabling Publish TF hides child properties
+  auto * pub_tf_prop = display->subProp("Publish TF");
+  pub_tf_prop->setValue(false);
+  EXPECT_TRUE(pub_tf_prop->subProp("TF Child Frame")->getHidden());
+
+  // 8. Tool keyboard shortcuts: E (Rotate), W (Translate), L (Local <-> World)
   QKeyEvent key_e(QEvent::KeyPress, Qt::Key_E, Qt::NoModifier);
   tool->processKeyEvent(&key_e, &panel);
   EXPECT_EQ(display->subProp("Mode")->getValue().toString(), "Rotate");

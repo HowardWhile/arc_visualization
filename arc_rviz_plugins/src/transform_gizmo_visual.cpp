@@ -18,12 +18,22 @@ std::atomic<uint64_t> g_material_counter{0};
 
 Ogre::ColourValue colorForAxis(int axis, float alpha, bool highlighted)
 {
-  if (highlighted) {
-    return Ogre::ColourValue(1.0f, 0.90f, 0.15f, alpha);
+  // Blender-inspired soft, hue-shifted palette (coral red, warm leaf green, sky blue)
+  Ogre::ColourValue base = (axis == 0)
+    ? Ogre::ColourValue(0.90f, 0.33f, 0.41f, alpha)
+    : (axis == 1)
+      ? Ogre::ColourValue(0.52f, 0.79f, 0.28f, alpha)
+      : Ogre::ColourValue(0.29f, 0.62f, 0.96f, alpha);
+  if (!highlighted) {
+    return base;
   }
-  if (axis == 0) { return Ogre::ColourValue(0.95f, 0.16f, 0.16f, alpha); }
-  if (axis == 1) { return Ogre::ColourValue(0.12f, 0.88f, 0.20f, alpha); }
-  return Ogre::ColourValue(0.16f, 0.30f, 0.98f, alpha);
+  // Lift smoothly toward warm white on hover/drag while keeping axis tint
+  constexpr float kLift = 0.62f;
+  return Ogre::ColourValue(
+    base.r + (1.00f - base.r) * kLift,
+    base.g + (0.98f - base.g) * kLift,
+    base.b + (0.92f - base.b) * kLift,
+    alpha);
 }
 
 void buildOrthonormalBasis(const Ogre::Vector3 & axis, Ogre::Vector3 & u, Ogre::Vector3 & v)
@@ -268,25 +278,18 @@ void TransformGizmoVisual::rebuildGeometry(
   if (mode == GizmoMode::Translate) {
     constexpr GizmoHandle kPosHandles[3] = {
       GizmoHandle::TranslatePosX, GizmoHandle::TranslatePosY, GizmoHandle::TranslatePosZ};
-    constexpr GizmoHandle kNegHandles[3] = {
-      GizmoHandle::TranslateNegX, GizmoHandle::TranslateNegY, GizmoHandle::TranslateNegZ};
 
     const float shaft_len = static_cast<float>(GizmoGeometrySpec::kShaftLength);
     const float total_len = static_cast<float>(GizmoGeometrySpec::kAxisTotalLength);
     const float cone_r = static_cast<float>(GizmoGeometrySpec::kConeRadius);
-    const float neg_base = static_cast<float>(GizmoGeometrySpec::kNegConeBase);
-    const float neg_tip = static_cast<float>(GizmoGeometrySpec::kNegConeTip);
 
-    // 1. Positive shafts + cones, and negative floating cones (Isaac Sim style)
+    // 1. Positive shafts + cones
     for (int i = 0; i < 3; ++i) {
       const bool pos_hi = (highlighted_handle == kPosHandles[i]);
-      const bool neg_hi = (highlighted_handle == kNegHandles[i]);
       const Ogre::ColourValue pos_col = colorForAxis(i, 1.0f, pos_hi);
-      const Ogre::ColourValue neg_col = colorForAxis(i, 1.0f, neg_hi);
 
       appendCylinder(solid_obj_, Ogre::Vector3::ZERO, axes[i] * shaft_len, 0.015f, pos_col);
       appendCone(solid_obj_, axes[i] * shaft_len, axes[i] * total_len, cone_r, pos_col);
-      appendCone(solid_obj_, axes[i] * neg_base, axes[i] * neg_tip, cone_r, neg_col);
     }
 
     // 2. Translucent plane squares: XY (blue/Z), YZ (red/X), XZ (green/Y)
@@ -306,8 +309,8 @@ void TransformGizmoVisual::rebuildGeometry(
     const float pmax = static_cast<float>(GizmoGeometrySpec::kPlaneMax);
     for (const auto & p : kPlanes) {
       const bool hi = (highlighted_handle == p.handle);
-      const Ogre::ColourValue fill = colorForAxis(p.color_axis, hi ? 0.72f : 0.40f, hi);
-      const Ogre::ColourValue edge = colorForAxis(p.color_axis, hi ? 1.0f : 0.85f, hi);
+      const Ogre::ColourValue fill = colorForAxis(p.color_axis, hi ? 0.58f : 0.26f, hi);
+      const Ogre::ColourValue edge = colorForAxis(p.color_axis, hi ? 1.0f : 0.78f, hi);
       const Ogre::Vector3 p0 = axes[p.u_idx] * pmin + axes[p.v_idx] * pmin;
       const Ogre::Vector3 p1 = axes[p.u_idx] * pmax + axes[p.v_idx] * pmin;
       const Ogre::Vector3 p2 = axes[p.u_idx] * pmax + axes[p.v_idx] * pmax;
@@ -316,18 +319,18 @@ void TransformGizmoVisual::rebuildGeometry(
       appendQuadOutline(line_obj_, p0, p1, p2, p3, edge);
     }
 
-    // 3. Center camera-facing grey translucent square
+    // 3. Center camera-facing soft grey translucent square
     const Ogre::Quaternion inv_q = gizmo_orientation.Inverse();
     const Ogre::Vector3 local_r = (inv_q * camera_right).normalisedCopy();
     const Ogre::Vector3 local_u = (inv_q * camera_up).normalisedCopy();
     const float ch = static_cast<float>(GizmoGeometrySpec::kCenterHalfSize);
     const bool center_hi = (highlighted_handle == GizmoHandle::TranslateScreen);
     const Ogre::ColourValue c_fill = center_hi
-      ? Ogre::ColourValue(1.0f, 0.90f, 0.15f, 0.75f)
-      : Ogre::ColourValue(0.55f, 0.55f, 0.55f, 0.48f);
+      ? Ogre::ColourValue(0.98f, 0.97f, 0.92f, 0.65f)
+      : Ogre::ColourValue(0.76f, 0.78f, 0.82f, 0.30f);
     const Ogre::ColourValue c_edge = center_hi
-      ? Ogre::ColourValue(1.0f, 0.95f, 0.30f, 1.0f)
-      : Ogre::ColourValue(0.75f, 0.75f, 0.75f, 0.85f);
+      ? Ogre::ColourValue(1.0f, 1.0f, 0.96f, 0.98f)
+      : Ogre::ColourValue(0.84f, 0.86f, 0.90f, 0.78f);
     const Ogre::Vector3 c0 = -local_r * ch - local_u * ch;
     const Ogre::Vector3 c1 =  local_r * ch - local_u * ch;
     const Ogre::Vector3 c2 =  local_r * ch + local_u * ch;
@@ -357,8 +360,8 @@ void TransformGizmoVisual::rebuildGeometry(
         static_cast<float>(drag_feedback.rotation_start_dir.y),
         static_cast<float>(drag_feedback.rotation_start_dir.z))).normalisedCopy();
 
-      const Ogre::ColourValue sector_col(1.0f, 0.90f, 0.15f, 0.32f);
-      const Ogre::ColourValue ray_col(1.0f, 0.95f, 0.35f, 0.95f);
+      const Ogre::ColourValue sector_col(0.98f, 0.95f, 0.80f, 0.26f);
+      const Ogre::ColourValue ray_col(1.0f, 0.98f, 0.88f, 0.92f);
       const int steps = std::max(4, static_cast<int>(std::ceil(std::abs(drag_feedback.rotation_angle_rad) / 0.08)));
       const float r_sector = radius * 0.96f;
 

@@ -88,6 +88,9 @@ install(TARGETS ${PROJECT_NAME}_display_plugins
 install(DIRECTORY src/ DESTINATION include/${PROJECT_NAME}
   FILES_MATCHING PATTERN "*.h"
 )
+install(DIRECTORY icons
+  DESTINATION share/${PROJECT_NAME}
+)
 ament_export_targets(${PROJECT_NAME}_display_plugins HAS_LIBRARY_TARGET)
 ament_export_dependencies(cv_bridge geometry_msgs image_geometry pluginlib rclcpp rviz_common rviz_ogre_vendor rviz_rendering sensor_msgs ${QT_PACKAGE})
 

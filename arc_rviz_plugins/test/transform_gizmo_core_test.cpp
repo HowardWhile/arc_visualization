@@ -110,7 +110,7 @@ Ray rayFromTo(const Vec3 & from, const Vec3 & target)
 }
 }  // namespace
 
-TEST(TransformGizmoCoreTest, HitTestsTranslatePositiveAndNegativeAxesAndCones)
+TEST(TransformGizmoCoreTest, HitTestsTranslatePositiveAxesAndCones)
 {
   TransformGizmoCore gizmo;
   // Use an oblique camera so X, Y, Z are all visible
@@ -133,11 +133,8 @@ TEST(TransformGizmoCoreTest, HitTestsTranslatePositiveAndNegativeAxesAndCones)
   auto hit_pz = gizmo.hitTest(rayFromTo(cam.position, {0.0, 0.0, 0.7 * scale}), cam);
   EXPECT_EQ(hit_pz.handle, GizmoHandle::TranslatePosZ);
 
-  auto hit_nx = gizmo.hitTest(rayFromTo(cam.position, {-0.92 * scale, 0.0, 0.0}), cam);
-  EXPECT_EQ(hit_nx.handle, GizmoHandle::TranslateNegX);
-
-  auto hit_nz = gizmo.hitTest(rayFromTo(cam.position, {0.0, 0.0, -0.92 * scale}), cam);
-  EXPECT_EQ(hit_nz.handle, GizmoHandle::TranslateNegZ);
+  auto miss_neg = gizmo.hitTest(rayFromTo(cam.position, {-0.92 * scale, 0.0, 0.0}), cam);
+  EXPECT_FALSE(miss_neg.hit());
 
   auto miss = gizmo.hitTest(rayFromTo(cam.position, {3.0 * scale, 3.0 * scale, 0.0}), cam);
   EXPECT_FALSE(miss.hit());

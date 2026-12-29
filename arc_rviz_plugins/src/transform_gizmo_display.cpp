@@ -52,6 +52,23 @@ TransformGizmoDisplay::TransformGizmoDisplay()
   publish_mode_prop_->addOption("On Drag", 0);
   publish_mode_prop_->addOption("On Release", 1);
 
+  publish_tf_prop_ = new properties::BoolProperty(
+    "Publish TF", true,
+    "Broadcast the gizmo pose as a TF transform on /tf.",
+    this, SLOT(updateTfPublisher()));
+
+  tf_child_frame_prop_ = new properties::StringProperty(
+    "TF Child Frame", "transform_gizmo",
+    "Child frame_id for the broadcast TF transform.",
+    publish_tf_prop_, SLOT(updateTfPublisher()), this);
+
+  tf_rate_prop_ = new properties::FloatProperty(
+    "TF Rate (Hz)", 30.0f,
+    "Periodic TF broadcast rate in Hz (0 broadcasts only on pose changes).",
+    publish_tf_prop_, SLOT(updateTfPublisher()), this);
+  tf_rate_prop_->setMin(0.0f);
+  tf_rate_prop_->setMax(100.0f);
+
   input_topic_prop_ = new properties::RosTopicProperty(
     "Input Topic", "", "geometry_msgs/msg/PoseStamped",
     "Optional PoseStamped topic to synchronize the gizmo pose (blank disables).",
@@ -113,6 +130,7 @@ TransformGizmoDisplay::~TransformGizmoDisplay()
 {
   unregisterDisplay(this);
   subscriber_.reset();
+  tf_publisher_.reset();
   publisher_.reset();
   visual_.reset();
 }
@@ -159,6 +177,7 @@ void TransformGizmoDisplay::onEnable()
 {
   registerDisplay(this);
   updateOutputTopic();
+  updateTfPublisher();
   updateInputTopic();
   if (visual_) {
     visual_->setVisible(true);
@@ -174,6 +193,7 @@ void TransformGizmoDisplay::onDisable()
   }
   highlighted_handle_ = GizmoHandle::None;
   subscriber_.reset();
+  tf_publisher_.reset();
   publisher_.reset();
   if (visual_) {
     visual_->setVisible(false);
@@ -337,6 +357,22 @@ void TransformGizmoDisplay::updateOutputTopic()
     topic, rclcpp::QoS(10));
 }
 
+void TransformGizmoDisplay::updateTfPublisher()
+{
+  const bool enabled = publish_tf_prop_->getBool();
+  tf_child_frame_prop_->setHidden(!enabled);
+  tf_rate_prop_->setHidden(!enabled);
+  tf_publisher_.reset();
+  deleteStatus("TF");
+  if (!enabled || !isEnabled() || !context_) { return; }
+  auto node = context_->getRosNodeAbstraction().lock();
+  if (!node) { return; }
+  tf_publisher_ = node->get_raw_node()->create_publisher<tf2_msgs::msg::TFMessage>(
+    "/tf", rclcpp::QoS(100));
+  last_tf_publish_ = std::chrono::steady_clock::time_point{};
+  publishTf();
+}
+
 void TransformGizmoDisplay::updateInputTopic()
 {
   subscriber_.reset();
@@ -428,22 +464,70 @@ void TransformGizmoDisplay::syncPropertiesFromCore()
 
 void TransformGizmoDisplay::publishPose()
 {
-  if (!publisher_ || !context_) { return; }
+  if (!context_) { return; }
   auto node = context_->getRosNodeAbstraction().lock();
   if (!node) { return; }
 
-  geometry_msgs::msg::PoseStamped msg;
-  msg.header.stamp = node->get_raw_node()->now();
-  msg.header.frame_id = resolvedReferenceFrame();
+  if (publisher_) {
+    geometry_msgs::msg::PoseStamped msg;
+    msg.header.stamp = node->get_raw_node()->now();
+    msg.header.frame_id = resolvedReferenceFrame();
+    const Pose & pose = core_.pose();
+    msg.pose.position.x = pose.position.x;
+    msg.pose.position.y = pose.position.y;
+    msg.pose.position.z = pose.position.z;
+    msg.pose.orientation.x = pose.orientation.x;
+    msg.pose.orientation.y = pose.orientation.y;
+    msg.pose.orientation.z = pose.orientation.z;
+    msg.pose.orientation.w = pose.orientation.w;
+    publisher_->publish(msg);
+  }
+  publishTf();
+}
+
+void TransformGizmoDisplay::publishTf()
+{
+  if (!tf_publisher_ || !publish_tf_prop_->getBool() || !context_) { return; }
+  const std::string parent_frame = resolvedReferenceFrame();
+  const std::string child_frame = tf_child_frame_prop_->getStdString();
+  if (parent_frame.empty() || child_frame.empty() || child_frame == parent_frame) {
+    setStatus(
+      properties::StatusProperty::Warn, "TF",
+      "TF Child Frame must be non-empty and different from Reference Frame.");
+    return;
+  }
+  deleteStatus("TF");
+  auto node = context_->getRosNodeAbstraction().lock();
+  if (!node) { return; }
+
+  tf2_msgs::msg::TFMessage tf_msg;
+  geometry_msgs::msg::TransformStamped ts;
+  ts.header.stamp = node->get_raw_node()->now();
+  ts.header.frame_id = parent_frame;
+  ts.child_frame_id = child_frame;
   const Pose & pose = core_.pose();
-  msg.pose.position.x = pose.position.x;
-  msg.pose.position.y = pose.position.y;
-  msg.pose.position.z = pose.position.z;
-  msg.pose.orientation.x = pose.orientation.x;
-  msg.pose.orientation.y = pose.orientation.y;
-  msg.pose.orientation.z = pose.orientation.z;
-  msg.pose.orientation.w = pose.orientation.w;
-  publisher_->publish(msg);
+  ts.transform.translation.x = pose.position.x;
+  ts.transform.translation.y = pose.position.y;
+  ts.transform.translation.z = pose.position.z;
+  ts.transform.rotation.x = pose.orientation.x;
+  ts.transform.rotation.y = pose.orientation.y;
+  ts.transform.rotation.z = pose.orientation.z;
+  ts.transform.rotation.w = pose.orientation.w;
+  tf_msg.transforms.push_back(ts);
+  tf_publisher_->publish(tf_msg);
+  last_tf_publish_ = std::chrono::steady_clock::now();
+}
+
+void TransformGizmoDisplay::maybePublishPeriodicTf()
+{
+  if (!tf_publisher_ || !publish_tf_prop_->getBool()) { return; }
+  const float rate_hz = tf_rate_prop_->getFloat();
+  if (rate_hz <= 0.0f) { return; }
+  const auto now = std::chrono::steady_clock::now();
+  const auto interval = std::chrono::duration<double>(1.0 / static_cast<double>(rate_hz));
+  if (last_tf_publish_.time_since_epoch().count() == 0 || (now - last_tf_publish_) >= interval) {
+    publishTf();
+  }
 }
 
 void TransformGizmoDisplay::maybePublishDuringDrag()
@@ -579,6 +663,7 @@ void TransformGizmoDisplay::syncVisual()
 void TransformGizmoDisplay::update(float /*wall_dt*/, float /*ros_dt*/)
 {
   processPendingInputPose();
+  maybePublishPeriodicTf();
   syncVisual();
 }
 

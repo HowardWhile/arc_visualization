@@ -88,15 +88,12 @@ int handleAxisIndex(GizmoHandle h)
 {
   switch (h) {
     case GizmoHandle::TranslatePosX:
-    case GizmoHandle::TranslateNegX:
     case GizmoHandle::RotateX:
       return 0;
     case GizmoHandle::TranslatePosY:
-    case GizmoHandle::TranslateNegY:
     case GizmoHandle::RotateY:
       return 1;
     case GizmoHandle::TranslatePosZ:
-    case GizmoHandle::TranslateNegZ:
     case GizmoHandle::RotateZ:
       return 2;
     default:
@@ -107,8 +104,7 @@ int handleAxisIndex(GizmoHandle h)
 bool isAxisTranslate(GizmoHandle h)
 {
   return h == GizmoHandle::TranslatePosX || h == GizmoHandle::TranslatePosY ||
-         h == GizmoHandle::TranslatePosZ || h == GizmoHandle::TranslateNegX ||
-         h == GizmoHandle::TranslateNegY || h == GizmoHandle::TranslateNegZ;
+         h == GizmoHandle::TranslatePosZ;
 }
 
 bool isPlaneTranslate(GizmoHandle h)
@@ -270,26 +266,16 @@ HitResult TransformGizmoCore::hitTest(const Ray & ray_in, const CameraState & ca
       }
     }
 
-    // 3. Positive axis shafts + cones and negative floating cones
+    // 3. Positive axis shafts + cones
     constexpr GizmoHandle kPosHandles[3] = {
       GizmoHandle::TranslatePosX, GizmoHandle::TranslatePosY, GizmoHandle::TranslatePosZ};
-    constexpr GizmoHandle kNegHandles[3] = {
-      GizmoHandle::TranslateNegX, GizmoHandle::TranslateNegY, GizmoHandle::TranslateNegZ};
     const double pos_tol = 0.085 * scale;
-    const double neg_tol = 0.095 * scale;
     for (int i = 0; i < 3; ++i) {
       const Vec3 a_pos = o + axes[i] * (GizmoGeometrySpec::kCenterHalfSize * scale);
       const Vec3 b_pos = o + axes[i] * (GizmoGeometrySpec::kAxisTotalLength * scale);
       const auto c_pos = closestRayToSegment(ray, a_pos, b_pos);
       if (c_pos.dist <= pos_tol) {
         consider(kPosHandles[i], c_pos.ray_t);
-      }
-
-      const Vec3 a_neg = o + axes[i] * (GizmoGeometrySpec::kNegConeBase * scale);
-      const Vec3 b_neg = o + axes[i] * (GizmoGeometrySpec::kNegConeTip * scale);
-      const auto c_neg = closestRayToSegment(ray, a_neg, b_neg);
-      if (c_neg.dist <= neg_tol) {
-        consider(kNegHandles[i], c_neg.ray_t);
       }
     }
   } else {

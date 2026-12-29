@@ -17,8 +17,10 @@
 #include <rviz_common/properties/float_property.hpp>
 #include <rviz_common/properties/quaternion_property.hpp>
 #include <rviz_common/properties/ros_topic_property.hpp>
+#include <rviz_common/properties/string_property.hpp>
 #include <rviz_common/properties/tf_frame_property.hpp>
 #include <rviz_common/properties/vector_property.hpp>
+#include <tf2_msgs/msg/tf_message.hpp>
 
 #include "transform_gizmo_core.h"
 #include "transform_gizmo_visual.h"
@@ -63,6 +65,7 @@ protected:
 
 private Q_SLOTS:
   void updateOutputTopic();
+  void updateTfPublisher();
   void updateInputTopic();
   void updateConfigProperties();
   void updatePositionProperty();
@@ -84,6 +87,8 @@ private:
   void syncPropertiesFromCore();
   void syncVisual();
   void publishPose();
+  void publishTf();
+  void maybePublishPeriodicTf();
   void maybePublishDuringDrag();
   void processPendingInputPose();
 
@@ -93,14 +98,19 @@ private:
   bool updating_properties_ = false;
   bool published_during_drag_ = false;
   std::chrono::steady_clock::time_point last_drag_publish_{};
+  std::chrono::steady_clock::time_point last_tf_publish_{};
 
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr publisher_;
+  rclcpp::Publisher<tf2_msgs::msg::TFMessage>::SharedPtr tf_publisher_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr subscriber_;
   std::mutex input_mutex_;
   std::optional<geometry_msgs::msg::PoseStamped> pending_input_pose_;
 
   rviz_common::properties::RosTopicProperty * output_topic_prop_ = nullptr;
   rviz_common::properties::EnumProperty * publish_mode_prop_ = nullptr;
+  rviz_common::properties::BoolProperty * publish_tf_prop_ = nullptr;
+  rviz_common::properties::StringProperty * tf_child_frame_prop_ = nullptr;
+  rviz_common::properties::FloatProperty * tf_rate_prop_ = nullptr;
   rviz_common::properties::RosTopicProperty * input_topic_prop_ = nullptr;
   rviz_common::properties::TfFrameProperty * reference_frame_prop_ = nullptr;
   rviz_common::properties::EnumProperty * mode_prop_ = nullptr;
