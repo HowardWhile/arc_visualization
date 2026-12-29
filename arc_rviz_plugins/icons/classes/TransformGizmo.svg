@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <!-- Z axis (Sky Blue, up) -->
+  <line x1="12" y1="14" x2="12" y2="5.5" stroke="#4A9EF5" stroke-width="2.6" stroke-linecap="round"/>
+  <polygon points="12,1 8,7 16,7" fill="#4A9EF5"/>
+
+  <!-- X axis (Coral Red, down-right) -->
+  <line x1="12" y1="14" x2="19" y2="18" stroke="#E65469" stroke-width="2.6" stroke-linecap="round"/>
+  <polygon points="23,20.3 15.8,20.5 19.6,13.8" fill="#E65469"/>
+
+  <!-- Y axis (Warm Leaf Green, down-left) -->
+  <line x1="12" y1="14" x2="5" y2="18" stroke="#85C947" stroke-width="2.6" stroke-linecap="round"/>
+  <polygon points="1,20.3 4.4,13.8 8.2,20.5" fill="#85C947"/>
+
+  <!-- Crisp center origin dot -->
+  <circle cx="12" cy="14" r="2.6" fill="#F2F5F9" stroke="#4B5563" stroke-width="1.2"/>
+</svg>

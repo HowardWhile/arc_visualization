@@ -12,4 +12,10 @@
   <class name="arc_rviz_plugins/DepthView" type="arc_rviz_plugins::DepthViewDisplay" base_class_type="rviz_common::Display">
     <description>Depth image point cloud with graph-based input selection, frame skipping, sampling, and optional aligned RGB.</description>
   </class>
+  <class name="arc_rviz_plugins/TransformGizmo" type="arc_rviz_plugins::TransformGizmoDisplay" base_class_type="rviz_common::Display">
+    <description>Isaac Sim-style 3D Transform Gizmo display with Translate/Rotate modes, dual-axis planes, and PoseStamped I/O.</description>
+  </class>
+  <class name="arc_rviz_plugins/TransformGizmoTool" type="arc_rviz_plugins::TransformGizmoTool" base_class_type="rviz_common::Tool">
+    <description>Interactive tool for manipulating TransformGizmo displays with W/E/L/Esc/Shift shortcuts and camera pass-through.</description>
+  </class>
 </library>
