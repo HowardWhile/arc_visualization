@@ -19,11 +19,14 @@ Options:
   --distro <name>   ROS 2 distro (humble, jazzy, lyrical). Defaults to $ROS_DISTRO
                     or auto-detection from /opt/ros and /etc/os-release.
   --version <tag>   GitHub Release tag to install (default: latest).
+                    Use "nightly" for the nightly pre-release, or specify a
+                    version tag directly (e.g. v0.2.0).
   -h, --help        Show this help message.
 
 Examples:
   wget -qO- https://raw.githubusercontent.com/HowardWhile/arc_visualization/master/scripts/install-arc-visualization.sh | bash
   wget -qO- https://raw.githubusercontent.com/HowardWhile/arc_visualization/master/scripts/install-arc-visualization.sh | bash -s -- --distro jazzy
+  wget -qO- https://raw.githubusercontent.com/HowardWhile/arc_visualization/master/scripts/install-arc-visualization.sh | bash -s -- --version nightly
 EOF
 }
 
@@ -218,7 +221,7 @@ if [[ -z "$archive_url" ]]; then
 fi
 
 if [[ -z "$archive_url" ]]; then
-  echo "Release ${resolved_tag:-$release_tag} does not contain ${expected_asset_name}." >&2
+  echo "Release ${resolved_tag:-$release_tag} does not contain an archive for ROS 2 ${ros_distro} (${deb_arch})." >&2
   exit 1
 fi
 

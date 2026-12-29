@@ -122,7 +122,16 @@ jobs:
           short_sha="${HEAD_SHA:0:7}"
           built_at="$(TZ=UTC-8 date '+%Y-%m-%d %H:%M:%S UTC+8')"
           title="Nightly (${short_sha})"
-          notes="$(printf 'Rolling nightly build from `develop` (`%s`).\nBuilt at %s.\n' "$HEAD_SHA" "$built_at")"
+          notes="$(cat <<EOF
+          Rolling nightly build from \`develop\` (\`${HEAD_SHA}\`).
+          Built at ${built_at}.
+
+          ### Quick Install
+          \`\`\`bash
+          wget -qO- https://raw.githubusercontent.com/HowardWhile/arc_visualization/master/scripts/install-arc-visualization.sh | bash -s -- --version nightly
+          \`\`\`
+          EOF
+          )"
 
           if gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
             gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/${TAG}" \
